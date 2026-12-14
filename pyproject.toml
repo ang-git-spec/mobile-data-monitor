@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mobile-data-monitor"
+version = "0.1.0"
+description = "Native Ubuntu GTK 4 monitor for phone-hotspot data usage"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Mobile Data Monitor contributors" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.gui-scripts]
+mobile-data-monitor = "mobile_data_monitor.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mobile_data_monitor = ["ui/*.css"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "xvfb: requires a GTK display (run under xvfb-run in CI)",
+    "display: requires a real or virtual display",
+    "slow: long-running benchmark-style test",
+]

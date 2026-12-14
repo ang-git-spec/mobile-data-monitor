@@ -27,3 +27,16 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Python build/test artifacts
+.venv/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+
+# Local SQLite databases and sidecars
+*.sqlite3
+*-wal
+*-shm

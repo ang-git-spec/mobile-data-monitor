@@ -1,0 +1,17 @@
+{
+  "kind": "active_connection",
+  "recorded_at_utc": "2026-12-14T16:00:00Z",
+  "connection": {
+    "connection_id": 1,
+    "display_name": "Phone hotspot",
+    "device_type": "wifi",
+    "interface_name": "wlan0",
+    "nm_uuid": "11111111-1111-1111-1111-111111111111",
+    "ssid": "Phone",
+    "bssid": "AA:BB:CC:DD:EE:FF",
+    "state": "available",
+    "is_default_route": true,
+    "is_hotspot_candidate": true,
+    "link_quality": 78
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "kind": "active_connection",
+  "recorded_at_utc": "2026-12-14T16:00:00Z",
+  "connection": {
+    "connection_id": 2,
+    "display_name": "Home fiber",
+    "device_type": "ethernet",
+    "interface_name": "enp0s31f6",
+    "nm_uuid": "22222222-2222-2222-2222-222222222222",
+    "ssid": null,
+    "bssid": null,
+    "state": "available",
+    "is_default_route": false,
+    "is_hotspot_candidate": false,
+    "link_quality": null
+  }
+}

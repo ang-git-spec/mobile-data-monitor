@@ -1,0 +1,4 @@
+elapsed_seconds,rx_bytes,tx_bytes
+0,1000,2000
+1,not-a-number,202000
+2,201000,
