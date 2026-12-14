@@ -2,6 +2,8 @@
 
 **Feature Branch**: `main`
 
+**Feature Directory**: `specs/001-mobile-data-usage-monitor/`
+
 **Created**: 2026-12-14
 
 **Status**: Draft
@@ -17,6 +19,9 @@
 - Q: When an interrupted session is resumed after a reboot or unexpected exit, how should the time the app was not running affect the resumed session? → A: Record the recovery gap, exclude it from monitored duration and usage attribution, continue the same session with its prior totals, and show the gap in session details.
 - Q: How should current speed be calculated so it is stable enough to trust and compare against a baseline for throttling detection? → A: Use a short rolling average (about 3 seconds) for live display and a longer rolling average (about 60 seconds) for baseline and drop evaluation, excluding idle samples.
 - Q: What should the app require before recording a speed drop as a possible FUP throttling event? → A: Record a drop only during continuous active transfer on the same connection, attach link-quality/signal context when available, and label the event as suspected throttling rather than confirmed FUP.
+- Q: Should a filtered CSV export contain whole sessions or only usage inside the selected period? → A: Filtered exports use period-attributed per-session values so that summing the exported rows equals the selected period's totals; full-history exports use whole-session values, and a `scope` column distinguishes the two.
+- Q: Which usage-cycle start days must be configurable? → A: Any day from 1 to 31; for months shorter than the configured day, the cycle boundary clamps to the last day of that month.
+- Q: How does uninstalling the package affect local history? → A: Package removal deletes only package-owned program files, the desktop entry, and the icon; local history under `$XDG_DATA_HOME/mobile-data-monitor/` remains until the user explicitly uses the in-app "Delete all local data" action or removes that documented directory. `apt purge` MUST NOT delete user history silently.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -333,7 +338,7 @@ points and a clearly labeled estimate.
   overwriting recoverable data, and offers a fresh start only after confirmation.
 - Disk is full or the data location is read-only: monitoring continues in memory, the user
   is warned that saving is failing, and the failure is visible in the session.
-- A session spans multiple days, weeks, or months: usage is split at period boundaries.
+- A session spans multiple days, weeks, or months: usage is attributed at period boundaries.
 - A very long session (weeks) or a large history (years) is opened: the interface remains
   responsive and aggregates within the performance target.
 - A CSV destination is not writable or the file is open elsewhere: export fails with a clear
@@ -407,15 +412,21 @@ points and a clearly labeled estimate.
 
 - **FR-018**: Every session MUST be saved automatically at start, at least every 30 seconds
   while active, and at stop, to a local SQLite database in the user's application data
-  directory.
+  directory. The 1-second live tick is not persisted; each 30-second write is a recovery
+  checkpoint, and 60-second usage samples are persisted separately for statistics and baseline
+  evidence.
 - **FR-019**: Each saved session MUST record start and end timestamps, accumulated duration,
-  downloaded bytes, uploaded bytes, total bytes, monitored connection name and type,
-  interruption or recovery status, recorded recovery gaps, and any detected drop events.
+  downloaded bytes, uploaded bytes, total bytes, monitored connection name and type, lifecycle
+  status (active, interrupted, completed, or recovered), recorded recovery gaps, and any
+  detected drop events.
 - **FR-020**: Users MUST be able to view session history in reverse chronological order with
   a summary of each session.
 - **FR-021**: Users MUST be able to open a session to see its full details.
 - **FR-022**: Users MUST be able to delete a session after confirmation; deletion MUST remove
-  it from history and from all statistics.
+  it from history and from all statistics. Users MUST also be able to delete all local data in a
+  single explicit, confirmed action that removes sessions, samples, gaps, checkpoints, baselines,
+  drop events, cycles, and alert data without touching anything outside the application data
+  directory.
 - **FR-023**: Completed sessions MUST remain unchanged across restarts except when deleted by
   the user.
 - **FR-024**: All stored data MUST remain local; the app MUST NOT transmit session data,
@@ -428,8 +439,10 @@ points and a clearly labeled estimate.
 - **FR-026**: Weeks MUST start on Monday and periods MUST use the user's local time zone.
 - **FR-027**: Statistics for a period MUST include downloaded GB, uploaded GB, total GB,
   number of sessions, and total monitored duration.
-- **FR-028**: Usage MUST be attributed to the time interval in which it occurred; sessions
-  crossing period boundaries MUST be split rather than assigned wholly to one period.
+- **FR-028**: Usage MUST be attributed to the period containing each recorded 60-second sample
+  timestamp; sessions crossing period boundaries MUST therefore have usage attributed at sample
+  boundaries rather than assigned wholly to one period. Boundary accuracy is bounded by the
+  60-second sample interval.
 - **FR-029**: Statistics MUST update after a session ends, is recovered, or is deleted,
   without requiring an app restart.
 - **FR-030**: Periods with no data MUST show zero usage and an empty state, not an error.
@@ -439,8 +452,14 @@ points and a clearly labeled estimate.
 - **FR-031**: Users MUST be able to export the currently filtered statistics and the full
   session history to CSV files.
 - **FR-032**: Exported rows MUST match the values shown in the app and MUST include session
-  start, end, duration, downloaded GB, uploaded GB, total GB, connection, interruption
-  status, and drop-event count.
+  start, end, duration, downloaded GB, uploaded GB, total GB, connection, lifecycle status for
+  every session state (active, interrupted, completed, or recovered), and drop-event count.
+  Filtered exports MUST use period-attributed per-session values so that summing the exported
+  rows equals the selected period's totals; full-history exports MUST use whole-session values.
+  For filtered exports, "match the values shown" means the row values sum to the displayed period
+  totals; for full-history exports, each row matches the whole-session detail view. A `scope`
+  column MUST distinguish filtered (`period`) from full-history (`session`) rows, and open
+  sessions MUST leave the end timestamp empty.
 - **FR-033**: CSV exports MUST use UTF-8, label units in column headers, and open correctly in
   common spreadsheet applications.
 - **FR-034**: Users MUST choose the export destination; existing files MUST NOT be
@@ -487,8 +506,10 @@ points and a clearly labeled estimate.
 
 **FUP Correlation**
 
-- **FR-050**: Users MUST be able to configure the usage cycle start date (default: first day
-  of the calendar month) and reset the cycle usage counter without deleting session history.
+- **FR-050**: Users MUST be able to configure the usage cycle start day as any day from 1 to 31
+  (default: first day of the calendar month). For months shorter than the configured day, the
+  cycle boundary MUST clamp to the last day of that month. Users MUST be able to reset the cycle
+  usage counter without deleting session history.
 - **FR-051**: The app MUST display cumulative usage since the configured cycle start.
 - **FR-052**: The correlation view MUST list every recorded suspected speed drop with its
   timestamp, observed speed, link-quality context when available, and cumulative cycle usage
@@ -513,7 +534,8 @@ points and a clearly labeled estimate.
   in history.
 - **FR-060**: Recovery MUST record the recovery gap, exclude it from session duration and
   usage attribution, lose no more than 30 seconds of usage, and MUST NOT double-count any
-  usage.
+  usage. The 30-second loss bound is the checkpoint interval; it is within the current
+  uncommitted 60-second usage sample, and the 1-second live tick is never persisted.
 
 **Interface and Experience**
 
@@ -550,8 +572,11 @@ points and a clearly labeled estimate.
   time, accumulated monitored duration, downloaded and uploaded bytes, state (active,
   completed, interrupted, recovered), monitored connection, and recovery metadata including
   recovery gaps and connection outages.
-- **Usage Sample**: A checkpoint of cumulative byte counters and observed speeds at a point
-  in time; used to split usage across period boundaries and recover after interruption.
+- **Usage Sample**: A persisted 60-second measurement of cumulative byte counters and observed
+  speeds, used for statistics, period attribution, and baseline evidence. It is distinct from the
+  in-memory 1-second live tick and from the 30-second recovery checkpoint.
+- **Recovery Checkpoint**: The latest transactionally saved cumulative session state, written at
+  most every 30 seconds, used to resume or finalize an interrupted session.
 - **Speed Baseline**: Typical download and upload speed for a connection, based on a
   rolling average of about 60 seconds over active transfers, with the number of observations
   and the time it was established or recalibrated.
@@ -560,7 +585,8 @@ points and a clearly labeled estimate.
   or signal context when available, cumulative cycle usage, suspected status, and notification
   state.
 - **Usage Cycle**: The user-configured period used for cumulative usage and FUP correlation;
-  attributes include start date and current cumulative usage.
+  attributes include a configurable start day from 1 to 31, month-length clamping, and current
+  cumulative usage.
 - **Alert Rule**: A user-configured threshold; attributes include threshold GB, period
   (session, day, week, month), enabled state, and last-notified period.
 - **Alert Event**: A record that a rule fired, with timestamp, rule, and usage value.
@@ -575,8 +601,8 @@ points and a clearly labeled estimate.
   three interactions and without external instructions.
 - **SC-002**: Live totals and speeds refresh at least once per second and remain within ±2% of
   an independent reference measurement over a continuous 10-minute transfer.
-- **SC-003**: 100% of completed sessions appear in history within 2 seconds and survive an app
-  restart with identical values.
+- **SC-003**: 100% of completed sessions are present and queryable in history within 2 seconds,
+  with the first page rendered in that time, and survive an app restart with identical values.
 - **SC-004**: With a hotspot and a wired connection active simultaneously, 100% of counted
   usage belongs to the designated hotspot in repeated tests.
 - **SC-005**: After an abrupt termination, the recovered session loses at most the last
@@ -624,7 +650,8 @@ points and a clearly labeled estimate.
   SC-009, and SC-015 define accuracy, connection scoping, boundary attribution, and
   suspected-drop evidence.
 - **SQLite persistence (Principle VII)**: FR-018 mandates local SQLite storage with automatic
-  checkpoints.
+  checkpoints; the 1-second live tick is never persisted, 60-second samples are persisted for
+  statistics, and 30-second checkpoints are persisted for recovery.
 - **Automated tests (Principle VIII)**: Measurement accuracy, boundary attribution, recovery,
   and persistence behaviors in this spec MUST be covered by automated tests in the plan.
 - **Minimal dependencies (Principle IX)**: The plan MUST justify every runtime dependency
