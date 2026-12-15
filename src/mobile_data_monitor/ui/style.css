@@ -72,6 +72,33 @@ headerbar {
   font-size: 13px;
 }
 
+.warning-label {
+  color: #f0c674;
+  background-color: #2b2518;
+  border: 1px solid #5a4a24;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.scope-label {
+  color: #8e9ba8;
+  font-size: 12px;
+}
+
+.history-list {
+  background-color: #15191e;
+  border: 1px solid #262c33;
+  border-radius: 10px;
+}
+
+.connection-selector {
+  background-color: #1a1f25;
+  border: 1px solid #2a3139;
+  border-radius: 10px;
+  padding: 12px;
+}
+
 button.suggested-action {
   background-image: none;
   background-color: #2f8f5b;

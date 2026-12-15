@@ -174,6 +174,81 @@ class SessionGap:
             raise ValueError("gap end must not precede gap start")
 
 
+@dataclass(frozen=True)
+class SessionSummary:
+    """A compact history row with its monitored connection and child counts."""
+
+    id: int
+    connection_id: int
+    connection_name: str
+    connection_device_type: str
+    started_at_utc: str
+    ended_at_utc: str | None
+    duration_seconds: int
+    rx_bytes: int
+    tx_bytes: int
+    state: str
+    gap_count: int = 0
+    drop_count: int = 0
+
+    @property
+    def total_bytes(self) -> int:
+        """Return downloaded plus uploaded bytes."""
+        return self.rx_bytes + self.tx_bytes
+
+    @property
+    def is_open(self) -> bool:
+        """Return True while the session is active or interrupted."""
+        return self.state in OPEN_SESSION_STATES
+
+    @property
+    def had_interruption(self) -> bool:
+        """Return True when the session recorded a visible measurement gap."""
+        return self.gap_count > 0 or self.state in {"interrupted", "recovered"}
+
+    @property
+    def interruption_status(self) -> str:
+        """Return a short, human-readable interruption status."""
+        if self.state == "interrupted":
+            return "Interrupted — awaiting recovery"
+        if self.state == "recovered":
+            return "Recovered after interruption"
+        if self.gap_count:
+            return f"Interrupted during measurement ({self.gap_count} gap(s))"
+        return "Continuous"
+
+
+@dataclass(frozen=True)
+class SessionDetail:
+    """A complete saved session with its connection, gaps, and drop events."""
+
+    session: Session
+    connection: Connection
+    gaps: tuple[SessionGap, ...] = ()
+    drop_events: tuple[SpeedDropEvent, ...] = ()
+
+    @property
+    def total_bytes(self) -> int:
+        """Return downloaded plus uploaded bytes."""
+        return self.session.total_bytes
+
+    @property
+    def had_interruption(self) -> bool:
+        """Return True when the session recorded a visible measurement gap."""
+        return bool(self.gaps) or self.session.state in {"interrupted", "recovered"}
+
+    @property
+    def interruption_status(self) -> str:
+        """Return a short, human-readable interruption status."""
+        if self.session.state == "interrupted":
+            return "Interrupted — awaiting recovery"
+        if self.session.state == "recovered":
+            return "Recovered after interruption"
+        if self.gaps:
+            return f"Interrupted during measurement ({len(self.gaps)} gap(s))"
+        return "Continuous"
+
+
 @dataclass
 class SessionCheckpoint:
     """The single durable recovery point for an open session."""
@@ -391,6 +466,8 @@ __all__ = [
     "VALID_DROP_STATUSES",
     "Connection",
     "Session",
+    "SessionSummary",
+    "SessionDetail",
     "SessionGap",
     "SessionCheckpoint",
     "UsageSample",

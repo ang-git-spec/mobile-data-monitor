@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
 import gi
 
@@ -13,13 +14,22 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .constants import APP_ID, APP_NAME  # noqa: E402
 from .services.clock import Clock, SystemClock  # noqa: E402
-from .services.repository import Repository, initialize_database  # noqa: E402
+from .services.network_manager import (  # noqa: E402
+    ConnectionInfo,
+    NetworkManagerAdapter,
+)
+from .services.repository import (  # noqa: E402
+    ConnectionConfirmationRequired,
+    Repository,
+    initialize_database,
+)
 from .services.session_service import (  # noqa: E402
     SessionService,
     SessionServiceError,
 )
 from .services.traffic_source import TrafficSource  # noqa: E402
 from .ui.dashboard_view import DashboardView  # noqa: E402
+from .ui.history_view import HistoryView  # noqa: E402
 from .ui.main_window import MainWindow  # noqa: E402
 
 
@@ -31,15 +41,20 @@ class MobileDataMonitorApp(Gtk.Application):
         repository: Repository | None = None,
         traffic_source: TrafficSource | None = None,
         clock: Clock | None = None,
+        network_manager: NetworkManagerAdapter | None = None,
+        confirm_close: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self._repository = repository
         self._owns_repository = repository is None
         self._clock = clock or SystemClock()
         self._traffic_source = traffic_source
+        self._network_manager = network_manager
+        self._confirm_close = confirm_close
         self._session_service: SessionService | None = None
         self._window: Gtk.ApplicationWindow | None = None
         self._dashboard: DashboardView | None = None
+        self._history: HistoryView | None = None
         self._connection = None
         self._timer_id = 0
 
@@ -63,15 +78,23 @@ class MobileDataMonitorApp(Gtk.Application):
             return
 
         assert self._repository is not None
-        dashboard = DashboardView()
+        dashboard = DashboardView(
+            on_designate=self._on_designate,
+            on_refresh=self._on_refresh_connections,
+        )
+        history = HistoryView(self._repository, self._session_service)
+        history.on_changed = self._refresh_after_history_change
         window = MainWindow(
             self,
             dashboard,
             on_start=self._on_start,
             on_stop=self._on_stop,
             on_close=self._on_close,
+            history=history,
+            on_focus=self._on_window_focus,
         )
         self._dashboard = dashboard
+        self._history = history
         self._window = window
 
         try:
@@ -86,10 +109,20 @@ class MobileDataMonitorApp(Gtk.Application):
                 "No hotspot is designated yet. Choose and confirm the phone hotspot "
                 "before starting a measurement."
             )
+        self._refresh_connections()
         window.present()
 
     def do_shutdown(self) -> None:
         self._stop_timer()
+        self._stop_reconciliation()
+        if (
+            self._session_service is not None
+            and self._session_service.is_active
+        ):
+            try:
+                self._session_service.stop()
+            except SessionServiceError:
+                pass
         if self._owns_repository and self._repository is not None:
             self._repository.close()
             self._repository = None
@@ -103,10 +136,145 @@ class MobileDataMonitorApp(Gtk.Application):
             self._owns_repository = True
         if self._traffic_source is None:
             self._traffic_source = TrafficSource(clock=self._clock)
+        if self._network_manager is None:
+            self._network_manager = NetworkManagerAdapter(repository=self._repository)
+            self._network_manager.watch(self._on_network_change)
         if self._session_service is None:
             self._session_service = SessionService(
-                self._repository, self._traffic_source, self._clock
+                self._repository,
+                self._traffic_source,
+                self._clock,
+                network_manager=self._network_manager,
             )
+
+    def _refresh_connections(self) -> None:
+        if self._window is None:
+            return
+        self._window.set_connection(self._connection)
+        if self._network_manager is None:
+            return
+        self._network_manager.refresh()
+        connections = self._network_manager.list_connections()
+        designated_id = self._connection.id if self._connection else None
+        self._window.set_connections(connections, designated_id)
+        if self._network_manager.last_error == "network_manager_permission_denied":
+            self._window.set_error(
+                "NetworkManager D-Bus access was denied. Monitoring cannot begin; "
+                "no fallback to nmcli or root is attempted."
+            )
+        elif self._network_manager.last_error:
+            self._window.set_error(
+                "NetworkManager is not available. Start NetworkManager before "
+                "monitoring; the application never selects a connection automatically."
+            )
+        else:
+            self._window.set_error(None)
+        self._refresh_route_warning(connections, designated_id)
+        if self._session_service is not None and self._session_service.is_active:
+            snapshot = self._session_service.on_network_change()
+            self._window.update(snapshot)
+
+    def _refresh_route_warning(self, connections, designated_id: int | None) -> None:
+        if self._window is None:
+            return
+        default = next(
+            (info for info in connections if info.is_default_route), None
+        )
+        self._window.set_default_route_warning(default, designated_id)
+
+    def _on_network_change(self) -> None:
+        self._refresh_connections()
+
+    def _on_window_focus(self) -> None:
+        """Refresh on focus; there is no idle timer or busy loop."""
+        if self._network_manager is not None:
+            self._refresh_connections()
+        if self._history is not None and self._window is not None:
+            self._history.reload()
+
+    def _on_refresh_connections(self) -> None:
+        self._refresh_connections()
+
+    def _on_designate(self, info: ConnectionInfo) -> None:
+        """Persist an explicit hotspot choice; never automatic."""
+        if self._repository is None:
+            return
+        try:
+            connection = self._repository.record_connection_observation(
+                nm_uuid=info.nm_uuid,
+                ssid=info.ssid,
+                bssid=info.bssid,
+                interface_name=info.interface_name,
+                device_type=info.device_type,
+                display_name=info.display_name,
+                confirmed=True,
+            )
+        except ConnectionConfirmationRequired as exc:
+            if self._window is not None:
+                self._window.set_error(str(exc))
+            return
+        if self._session_service is not None and self._session_service.is_active:
+            if (
+                self._connection is not None
+                and self._connection.identity_key == connection.identity_key
+            ):
+                self._apply_designation(connection)
+                return
+            snapshot = self._session_service.request_connection_change(connection)
+            if self._window is not None:
+                self._window.update(snapshot)
+            self._confirm_mid_session_change(connection)
+            return
+        self._apply_designation(connection)
+
+    def _confirm_mid_session_change(self, connection) -> None:
+        if self._window is None:
+            return
+        dialog = Gtk.MessageDialog(
+            transient_for=self._window,
+            modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Change the monitored connection?",
+        )
+        dialog.format_secondary_text(
+            f"Counting is paused. Confirm that {connection.display_name} is the phone "
+            "hotspot; the change is recorded in this session's details."
+        )
+        dialog.add_button("Keep paused", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Confirm change", Gtk.ResponseType.OK)
+        dialog.connect("response", self._mid_session_change_response, connection)
+        dialog.present()
+
+    def _mid_session_change_response(self, dialog, response: int, connection) -> None:
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK or self._session_service is None:
+            return
+        try:
+            snapshot = self._session_service.confirm_connection_change(connection)
+        except SessionServiceError as exc:
+            if self._window is not None:
+                self._window.set_error(str(exc))
+            return
+        self._apply_designation(connection)
+        if self._window is not None:
+            self._window.update(snapshot)
+
+    def _apply_designation(self, connection) -> None:
+        assert self._repository is not None
+        self._repository.confirm_identity(connection.identity_key)
+        self._repository.set_designated_connection(connection.id)
+        self._connection = connection
+        if self._window is not None:
+            self._window.set_connection(connection)
+            self._window.set_error(None)
+            self._refresh_connections()
+
+    def _refresh_after_history_change(self) -> None:
+        if self._history is not None:
+            self._history.reload()
+
+    # -- session actions ----------------------------------------------
 
     def _on_start(self) -> None:
         if self._session_service is None or self._window is None:
@@ -119,11 +287,13 @@ class MobileDataMonitorApp(Gtk.Application):
             return
         try:
             snapshot = self._session_service.start(self._connection)
-        except SessionServiceError as exc:
+        except (SessionServiceError, ConnectionConfirmationRequired) as exc:
             self._window.set_error(str(exc))
             return
         self._window.set_error(None)
         self._window.update(snapshot)
+        if self._network_manager is not None:
+            self._network_manager.start_reconciliation()
         self._start_timer()
 
     def _on_stop(self) -> None:
@@ -136,6 +306,9 @@ class MobileDataMonitorApp(Gtk.Application):
             return
         self._window.update(snapshot)
         self._stop_timer()
+        self._stop_reconciliation()
+        if self._history is not None:
+            self._history.reload()
 
     def _on_tick(self) -> bool:
         if self._session_service is None or self._window is None:
@@ -150,17 +323,59 @@ class MobileDataMonitorApp(Gtk.Application):
         self._window.update(snapshot)
         if not self._session_service.is_active:
             self._timer_id = 0
+            self._stop_reconciliation()
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
     def _on_close(self) -> bool:
+        active = self._session_service is not None and self._session_service.is_active
+        if not active:
+            self._stop_timer()
+            self._stop_reconciliation()
+            return False
+        if self._confirm_close is not None:
+            if not self._confirm_close():
+                return True
+            self._stop_for_exit()
+            return False
+        self._show_close_warning()
+        return True
+
+    def _show_close_warning(self) -> None:
+        if self._window is None:
+            return
+        dialog = Gtk.MessageDialog(
+            transient_for=self._window,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Monitoring will stop",
+        )
+        dialog.format_secondary_text(
+            "Closing the app stops the active measurement. The session is saved "
+            "before exit, so no completed totals are lost."
+        )
+        dialog.add_button("Keep monitoring", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Stop and close", Gtk.ResponseType.OK)
+        dialog.connect("response", self._close_warning_response)
+        dialog.present()
+
+    def _close_warning_response(self, dialog, response: int) -> None:
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+        self._stop_for_exit()
+        if self._window is not None:
+            self._window.close()
+
+    def _stop_for_exit(self) -> None:
         if self._session_service is not None and self._session_service.is_active:
             try:
                 self._session_service.stop()
             except SessionServiceError:
                 pass
         self._stop_timer()
-        return False
+        self._stop_reconciliation()
 
     def _start_timer(self) -> None:
         self._stop_timer()
@@ -170,6 +385,10 @@ class MobileDataMonitorApp(Gtk.Application):
         if self._timer_id:
             GLib.source_remove(self._timer_id)
             self._timer_id = 0
+
+    def _stop_reconciliation(self) -> None:
+        if self._network_manager is not None:
+            self._network_manager.stop_reconciliation()
 
     # -- presentation --------------------------------------------------
 

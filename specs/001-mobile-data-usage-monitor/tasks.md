@@ -107,17 +107,17 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ### Tests for User Story 2 (REQUIRED)
 
-- [ ] T044 [P] [US2] Write integration tests for automatic save, reverse-chronological ordering, detail values, and persistence across reopen in `tests/integration/test_history.py`.
-- [ ] T045 [P] [US2] Write integration tests for deletion confirmation, cascade removal, and statistics invalidation in `tests/integration/test_session_deletion.py`.
+- [X] T044 [P] [US2] Write integration tests for automatic save, reverse-chronological ordering, detail values, and persistence across reopen in `tests/integration/test_history.py`.
+- [X] T045 [P] [US2] Write integration tests for deletion confirmation, cascade removal, and statistics invalidation in `tests/integration/test_session_deletion.py`.
 
 ### Implementation for User Story 2
 
-- [ ] T046 [P] [US2] Implement history list and detail queries in `src/mobile_data_monitor/services/repository.py` using `data-model.md` `sessions.started_at_utc`, `sessions.ended_at_utc`, and `sessions.state`.
-- [ ] T047 [US2] Implement `src/mobile_data_monitor/ui/history_view.py` with a reverse-chronological, paginated, virtualized session list (`Gtk.ListView` plus a paged `Gio.ListModel` backed by bounded SQL `LIMIT`/`OFFSET` queries), summary columns, and an empty state, so a 10,000-session history is never materialized in memory at once.
-- [ ] T048 [US2] Implement the session detail panel in `src/mobile_data_monitor/ui/history_view.py` showing timestamps, duration, totals, connection, interruption status, gaps, and drop events.
-- [ ] T049 [US2] Implement the delete-session flow with confirmation in `src/mobile_data_monitor/ui/history_view.py` and `src/mobile_data_monitor/services/session_service.py`.
-- [ ] T050 [US2] Integrate History navigation into `src/mobile_data_monitor/ui/main_window.py`.
-- [ ] T051 [US2] Add the close-during-active-session warning and save-before-exit flow in `src/mobile_data_monitor/app.py`.
+- [X] T046 [P] [US2] Implement history list and detail queries in `src/mobile_data_monitor/services/repository.py` using `data-model.md` `sessions.started_at_utc`, `sessions.ended_at_utc`, and `sessions.state`.
+- [X] T047 [US2] Implement `src/mobile_data_monitor/ui/history_view.py` with a reverse-chronological, paginated, virtualized session list (`Gtk.ListView` plus a paged `Gio.ListModel` backed by bounded SQL `LIMIT`/`OFFSET` queries), summary columns, and an empty state, so a 10,000-session history is never materialized in memory at once.
+- [X] T048 [US2] Implement the session detail panel in `src/mobile_data_monitor/ui/history_view.py` showing timestamps, duration, totals, connection, interruption status, gaps, and drop events.
+- [X] T049 [US2] Implement the delete-session flow with confirmation in `src/mobile_data_monitor/ui/history_view.py` and `src/mobile_data_monitor/services/session_service.py`.
+- [X] T050 [US2] Integrate History navigation into `src/mobile_data_monitor/ui/main_window.py`.
+- [X] T051 [US2] Add the close-during-active-session warning and save-before-exit flow in `src/mobile_data_monitor/app.py`.
 
 **Checkpoint**: User Stories 1 and 2 work independently; history survives restarts.
 
@@ -131,23 +131,23 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ### Tests for User Story 3 (REQUIRED)
 
-- [ ] T052 [P] [US3] Write unit tests for connection identity normalization (UUID lowercase, exact SSID UTF-8, delimiter escaping, uppercase colon-separated BSSID, omitted nulls), matching order, provisional-key collision handling, ambiguity handling, and rejection of interface-name-only identity in `tests/unit/test_connection_identity.py`.
-- [ ] T053 [P] [US3] Write contract tests for NetworkManager property mapping using recorded fixtures in `tests/integration/test_network_manager_contract.py`.
-- [ ] T054 [P] [US3] Write integration tests for hotspot-plus-fiber isolation, no counter summing, and host-scope-only counting in `tests/integration/test_connection_isolation.py`.
-- [ ] T055 [P] [US3] Write integration tests for default-route changes, disconnect/pause, same-identity resume, different-identity confirmation, and the 2-second loss-visibility target in `tests/integration/test_connection_outages.py`.
+- [X] T052 [P] [US3] Write unit tests for connection identity normalization (UUID lowercase, exact SSID UTF-8, delimiter escaping, uppercase colon-separated BSSID, omitted nulls), matching order, provisional-key collision handling, ambiguity handling, and rejection of interface-name-only identity in `tests/unit/test_connection_identity.py`.
+- [X] T053 [P] [US3] Write contract tests for NetworkManager property mapping using recorded fixtures in `tests/integration/test_network_manager_contract.py`.
+- [X] T054 [P] [US3] Write integration tests for hotspot-plus-fiber isolation, no counter summing, and host-scope-only counting in `tests/integration/test_connection_isolation.py`.
+- [X] T055 [P] [US3] Write integration tests for default-route changes, disconnect/pause, same-identity resume, different-identity confirmation, and the 2-second loss-visibility target in `tests/integration/test_connection_outages.py`.
 
 ### Implementation for User Story 3
 
-- [ ] T056 [P] [US3] Implement the read-only NetworkManager D-Bus adapter in `src/mobile_data_monitor/services/network_manager.py` per `contracts/network-manager.md` using `Gio.DBusProxy`, properties, and signals.
-- [ ] T057 [P] [US3] Implement composite identity and matching in `src/mobile_data_monitor/services/repository.py` using `data-model.md` `connections.identity_key`, `connections.nm_uuid`, `connections.ssid`, `connections.bssid`, and `connections.interface_name`. Normalize UUIDs to lowercase, keep SSIDs as exact UTF-8, percent-encode `%`/`|`/`:` delimiters, uppercase colon-separated BSSIDs, omit null components, apply the documented UUID+SSID → SSID+BSSID → type+name fallback order, and require explicit confirmation for provisional-key collisions or ambiguous keys.
-- [ ] T058 [US3] Implement advisory hotspot suggestion rules in `src/mobile_data_monitor/services/network_manager.py`: Wi-Fi only, unconfirmed labels, and no automatic start.
-- [ ] T059 [US3] Implement the connection selector and designation UI in `src/mobile_data_monitor/ui/dashboard_view.py` and `src/mobile_data_monitor/ui/widgets.py`.
-- [ ] T060 [US3] Implement connection outage detection and pause/resume orchestration in `src/mobile_data_monitor/services/session_service.py`, recording `data-model.md` `session_gaps.kind` for `connection`, `recovery`, `suspend`, and `counter_reset` events, plus `session_gaps.started_at_utc`, `session_gaps.ended_at_utc`, and `session_gaps.duration_seconds`. A `counter_reset` gap records the reset with zero duration. A `connection` outage or `suspend` gap is visible and excluded from usage attribution, but session duration continues to follow wall-clock elapsed time; only `recovery` gaps are excluded from duration.
-- [ ] T061 [US3] Implement mid-session connection change confirmation and session-detail recording in `src/mobile_data_monitor/services/session_service.py`.
-- [ ] T062 [US3] Implement the default-route warning and excluded-connection indicators in `src/mobile_data_monitor/ui/dashboard_view.py`.
-- [ ] T063 [US3] Enforce host-scope copy and exclude wired, VPN, virtual, bridge, and loopback interfaces from hotspot candidacy in `src/mobile_data_monitor/services/network_manager.py` and `src/mobile_data_monitor/ui/dashboard_view.py`.
-- [ ] T064 [US3] Persist and refresh connection metadata in `src/mobile_data_monitor/services/repository.py` using `data-model.md` `connections.display_name`, `connections.first_seen_at_utc`, `connections.last_seen_at_utc`, `connections.created_at_utc`, and `connections.updated_at_utc`.
-- [ ] T065 [US3] Add a low-frequency, session-only reconciliation fallback and a window-focus refresh in `src/mobile_data_monitor/services/network_manager.py`, with no idle busy loop.
+- [X] T056 [P] [US3] Implement the read-only NetworkManager D-Bus adapter in `src/mobile_data_monitor/services/network_manager.py` per `contracts/network-manager.md` using `Gio.DBusProxy`, properties, and signals.
+- [X] T057 [P] [US3] Implement composite identity and matching in `src/mobile_data_monitor/services/repository.py` using `data-model.md` `connections.identity_key`, `connections.nm_uuid`, `connections.ssid`, `connections.bssid`, and `connections.interface_name`. Normalize UUIDs to lowercase, keep SSIDs as exact UTF-8, percent-encode `%`/`|`/`:` delimiters, uppercase colon-separated BSSIDs, omit null components, apply the documented UUID+SSID → SSID+BSSID → type+name fallback order, and require explicit confirmation for provisional-key collisions or ambiguous keys.
+- [X] T058 [US3] Implement advisory hotspot suggestion rules in `src/mobile_data_monitor/services/network_manager.py`: Wi-Fi only, unconfirmed labels, and no automatic start.
+- [X] T059 [US3] Implement the connection selector and designation UI in `src/mobile_data_monitor/ui/dashboard_view.py` and `src/mobile_data_monitor/ui/widgets.py`.
+- [X] T060 [US3] Implement connection outage detection and pause/resume orchestration in `src/mobile_data_monitor/services/session_service.py`, recording `data-model.md` `session_gaps.kind` for `connection`, `recovery`, `suspend`, and `counter_reset` events, plus `session_gaps.started_at_utc`, `session_gaps.ended_at_utc`, and `session_gaps.duration_seconds`. A `counter_reset` gap records the reset with zero duration. A `connection` outage or `suspend` gap is visible and excluded from usage attribution, but session duration continues to follow wall-clock elapsed time; only `recovery` gaps are excluded from duration.
+- [X] T061 [US3] Implement mid-session connection change confirmation and session-detail recording in `src/mobile_data_monitor/services/session_service.py`.
+- [X] T062 [US3] Implement the default-route warning and excluded-connection indicators in `src/mobile_data_monitor/ui/dashboard_view.py`.
+- [X] T063 [US3] Enforce host-scope copy and exclude wired, VPN, virtual, bridge, and loopback interfaces from hotspot candidacy in `src/mobile_data_monitor/services/network_manager.py` and `src/mobile_data_monitor/ui/dashboard_view.py`.
+- [X] T064 [US3] Persist and refresh connection metadata in `src/mobile_data_monitor/services/repository.py` using `data-model.md` `connections.display_name`, `connections.first_seen_at_utc`, `connections.last_seen_at_utc`, `connections.created_at_utc`, and `connections.updated_at_utc`.
+- [X] T065 [US3] Add a low-frequency, session-only reconciliation fallback and a window-focus refresh in `src/mobile_data_monitor/services/network_manager.py`, with no idle busy loop.
 
 **Checkpoint**: Only the designated hotspot is measured; fiber, VPN, and other connections are excluded; reconnects and route changes are handled safely.
 

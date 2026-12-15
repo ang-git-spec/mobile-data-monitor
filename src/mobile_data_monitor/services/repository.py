@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
@@ -24,7 +25,9 @@ from ..domain.models import (
     Connection,
     Session,
     SessionCheckpoint,
+    SessionDetail,
     SessionGap,
+    SessionSummary,
     SpeedBaseline,
     SpeedDropEvent,
     UsageCycle,
@@ -40,6 +43,160 @@ def utc_now_iso() -> str:
         .isoformat(timespec="seconds")
         .replace("+00:00", "Z")
     )
+
+
+IDENTITY_CONFIRMED_PREFIX = "identity_confirmed:"
+IDENTITY_INTERFACE_PREFIX = "identity_interface:"
+
+
+class IdentityError(ValueError):
+    """Raised when a connection cannot be given a safe composite identity."""
+
+
+class ConnectionConfirmationRequired(RuntimeError):
+    """Raised when merging a provisional or ambiguous identity needs the user."""
+
+
+def normalize_nm_uuid(value: str | None) -> str | None:
+    """Normalize a NetworkManager UUID to lowercase, or return None."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text.lower() or None
+
+
+def normalize_bssid(value: str | None) -> str | None:
+    """Normalize a BSSID to uppercase colon-separated hexadecimal."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    compact = "".join(character for character in text if character not in ":-. ")
+    if len(compact) != 12 or any(character not in "0123456789abcdefABCDEF" for character in compact):
+        raise IdentityError(f"invalid BSSID: {value!r}")
+    compact = compact.upper()
+    return ":".join(compact[index : index + 2] for index in range(0, 12, 2))
+
+
+def encode_identity_component(value: str) -> str:
+    """Percent-encode identity delimiters so components cannot collide."""
+    return str(value).replace("%", "%25").replace("|", "%7C").replace(":", "%3A")
+
+
+def _identity_value(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    return text if text != "" else None
+
+
+def _identity_fields(
+    nm_uuid: str | None,
+    ssid: str | None,
+    bssid: str | None,
+    device_type: str,
+    display_name: str | None,
+    interface_name: str | None,
+) -> dict[str, str | None]:
+    return {
+        "uuid": normalize_nm_uuid(nm_uuid),
+        "ssid": _identity_value(ssid),
+        "bssid": normalize_bssid(bssid),
+        "type": _identity_value(device_type),
+        "name": _identity_value(display_name),
+        "interface": _identity_value(interface_name),
+    }
+
+
+def identity_candidates(
+    nm_uuid: str | None = None,
+    ssid: str | None = None,
+    bssid: str | None = None,
+    device_type: str = "other",
+    display_name: str | None = None,
+    interface_name: str | None = None,
+) -> list[str]:
+    """Return identity keys in the documented matching order.
+
+    The first key is the canonical composite key. Later keys are progressively weaker
+    fallbacks used only for matching; ambiguous matches must still be confirmed.
+    """
+    fields = _identity_fields(
+        nm_uuid, ssid, bssid, device_type, display_name, interface_name
+    )
+    uuid, ssid_value = fields["uuid"], fields["ssid"]
+    bssid_value, type_value = fields["bssid"], fields["type"]
+    name_value = fields["name"]
+    candidates: list[str] = []
+
+    if uuid and ssid_value:
+        candidates.append(
+            f"uuid:{uuid}|ssid:{encode_identity_component(ssid_value)}"
+        )
+    if ssid_value and bssid_value:
+        candidates.append(
+            f"ssid:{encode_identity_component(ssid_value)}|bssid:{bssid_value}"
+        )
+    if uuid and type_value:
+        candidates.append(f"uuid:{uuid}|type:{type_value}")
+    if type_value and name_value:
+        candidates.append(
+            f"type:{type_value}|name:{encode_identity_component(name_value)}"
+        )
+
+    unique: list[str] = []
+    for candidate in candidates:
+        if candidate not in unique:
+            unique.append(candidate)
+    if not unique:
+        raise IdentityError(
+            "a connection needs a UUID, SSID, BSSID, or display name for identity; "
+            "an interface name alone is never sufficient"
+        )
+    return unique
+
+
+def compute_identity_key(
+    nm_uuid: str | None = None,
+    ssid: str | None = None,
+    bssid: str | None = None,
+    device_type: str = "other",
+    display_name: str | None = None,
+    interface_name: str | None = None,
+) -> str:
+    """Return the canonical composite identity key for a connection."""
+    return identity_candidates(
+        nm_uuid=nm_uuid,
+        ssid=ssid,
+        bssid=bssid,
+        device_type=device_type,
+        display_name=display_name,
+        interface_name=interface_name,
+    )[0]
+
+
+def is_provisional_identity(identity_key: str) -> bool:
+    """Return True for the type+name fallback that always needs confirmation."""
+    return identity_key.startswith("type:")
+
+
+@dataclass(frozen=True)
+class IdentityMatch:
+    """Result of matching observed connection fields against saved connections."""
+
+    identity_key: str
+    candidates: tuple[Connection, ...] = ()
+    ambiguous: bool = False
+    provisional: bool = False
+    requires_confirmation: bool = False
+
+    @property
+    def connection(self) -> Connection | None:
+        """Return the single unambiguous match, if one exists."""
+        if self.ambiguous or len(self.candidates) != 1:
+            return None
+        return self.candidates[0]
 
 
 def _is_memory_path(path: str | os.PathLike[str]) -> bool:
@@ -187,6 +344,164 @@ class Repository:
         self.connection.commit()
         return cursor.rowcount > 0
 
+    # -- connection identity and metadata -------------------------------
+
+    def match_connection(
+        self,
+        *,
+        nm_uuid: str | None = None,
+        ssid: str | None = None,
+        bssid: str | None = None,
+        interface_name: str | None = None,
+        device_type: str = "other",
+        display_name: str | None = None,
+    ) -> IdentityMatch:
+        """Match observation fields to saved connections without merging ambiguity."""
+        candidates_keys = identity_candidates(
+            nm_uuid=nm_uuid,
+            ssid=ssid,
+            bssid=bssid,
+            interface_name=interface_name,
+            device_type=device_type,
+            display_name=display_name,
+        )
+        placeholders = ",".join("?" for _ in candidates_keys)
+        rows = self.connection.execute(
+            f"SELECT * FROM connections WHERE identity_key IN ({placeholders})",
+            candidates_keys,
+        ).fetchall()
+        matches: list[Connection] = []
+        seen: set[int] = set()
+        for row in rows:
+            item = _connection_from_row(row)
+            if item.id is not None and item.id not in seen:
+                seen.add(item.id)
+                matches.append(item)
+        canonical = candidates_keys[0]
+        ambiguous = len(matches) > 1
+        provisional = is_provisional_identity(canonical)
+        requires_confirmation = ambiguous or self.requires_confirmation(canonical)
+        return IdentityMatch(
+            identity_key=canonical,
+            candidates=tuple(matches),
+            ambiguous=ambiguous,
+            provisional=provisional,
+            requires_confirmation=requires_confirmation,
+        )
+
+    def record_connection_observation(
+        self,
+        *,
+        nm_uuid: str | None = None,
+        ssid: str | None = None,
+        bssid: str | None = None,
+        interface_name: str | None = None,
+        device_type: str = "other",
+        display_name: str | None = None,
+        observed_at_utc: str | None = None,
+        confirmed: bool = False,
+        confirm_connection_id: int | None = None,
+    ) -> Connection:
+        """Insert or refresh a connection observed through NetworkManager.
+
+        Provisional or ambiguous identities are stored only after an explicit user
+        confirmation. If an ambiguous observation is confirmed against an existing
+        connection, ``confirm_connection_id`` identifies the chosen row.
+        """
+        timestamp = observed_at_utc or utc_now_iso()
+        match = self.match_connection(
+            nm_uuid=nm_uuid,
+            ssid=ssid,
+            bssid=bssid,
+            interface_name=interface_name,
+            device_type=device_type,
+            display_name=display_name,
+        )
+        if match.ambiguous:
+            if not confirmed or confirm_connection_id is None:
+                raise ConnectionConfirmationRequired(
+                    "multiple saved connections match this observation; "
+                    "explicit confirmation is required"
+                )
+            existing = self.get_connection(confirm_connection_id)
+            if existing is None:
+                raise ConnectionConfirmationRequired(
+                    "the confirmed connection identifier does not exist"
+                )
+            self.confirm_identity(existing.identity_key)
+            return existing
+
+        provisional = is_provisional_identity(match.identity_key)
+        if match.connection is None and provisional and not confirmed:
+            raise ConnectionConfirmationRequired(
+                "the provisional type+name identity requires explicit confirmation"
+            )
+
+        connection = match.connection
+        normalized_interface = _identity_value(interface_name)
+        if connection is None:
+            connection = Connection(
+                identity_key=match.identity_key,
+                nm_uuid=normalize_nm_uuid(nm_uuid),
+                ssid=_identity_value(ssid),
+                bssid=normalize_bssid(bssid),
+                interface_name=normalized_interface,
+                device_type=device_type,
+                display_name=display_name or ssid or normalized_interface or "Connection",
+                first_seen_at_utc=timestamp,
+                last_seen_at_utc=timestamp,
+                created_at_utc=timestamp,
+                updated_at_utc=timestamp,
+            )
+            connection = self.insert_connection(connection)
+        else:
+            collision = (
+                provisional
+                and connection.interface_name
+                and normalized_interface
+                and connection.interface_name != normalized_interface
+            )
+            if collision and not confirmed:
+                self.set_setting(
+                    f"identity_collision:{match.identity_key}",
+                    normalized_interface,
+                    timestamp,
+                )
+            else:
+                connection.last_seen_at_utc = timestamp
+                connection.display_name = (
+                    display_name or ssid or connection.display_name
+                )
+                if normalized_interface:
+                    connection.interface_name = normalized_interface
+                connection.updated_at_utc = timestamp
+                self.update_connection(connection)
+
+        if confirmed:
+            self.confirm_identity(match.identity_key)
+        return connection
+
+    def confirm_identity(self, identity_key: str, updated_at_utc: str | None = None) -> AppSetting:
+        """Record that the user explicitly confirmed an identity key."""
+        return self.set_setting(
+            f"{IDENTITY_CONFIRMED_PREFIX}{identity_key}", "1", updated_at_utc
+        )
+
+    def is_identity_confirmed(self, identity_key: str) -> bool:
+        """Return True when the user explicitly confirmed this identity."""
+        return (
+            self.get_setting_value(f"{IDENTITY_CONFIRMED_PREFIX}{identity_key}") == "1"
+        )
+
+    def requires_confirmation(self, identity_key: str) -> bool:
+        """Return True when an identity must not count without user confirmation."""
+        collision = (
+            self.get_setting_value(f"identity_collision:{identity_key}") is not None
+        )
+        if is_provisional_identity(identity_key):
+            return collision or not self.is_identity_confirmed(identity_key)
+        return collision
+
     # -- sessions ------------------------------------------------------
 
     def insert_session(self, item: Session) -> Session:
@@ -249,6 +564,63 @@ class Repository:
     def count_sessions(self) -> int:
         """Return the total number of sessions."""
         row = self.connection.execute("SELECT COUNT(*) FROM sessions").fetchone()
+        return int(row[0]) if row else 0
+
+    def list_session_summaries(
+        self, limit: int = 50, offset: int = 0
+    ) -> list[SessionSummary]:
+        """Return reverse-chronological history rows with bounded pagination."""
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        if offset < 0:
+            raise ValueError("offset must be non-negative")
+        rows = self.connection.execute(
+            """
+            SELECT
+                s.id, s.connection_id, s.started_at_utc, s.ended_at_utc,
+                s.duration_seconds, s.rx_bytes, s.tx_bytes, s.state,
+                c.display_name AS connection_name,
+                c.device_type AS connection_device_type,
+                (SELECT COUNT(*) FROM session_gaps g
+                    WHERE g.session_id = s.id) AS gap_count,
+                (SELECT COUNT(*) FROM speed_drop_events d
+                    WHERE d.session_id = s.id) AS drop_count
+            FROM sessions s
+            JOIN connections c ON c.id = s.connection_id
+            ORDER BY s.started_at_utc DESC, s.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (limit, offset),
+        ).fetchall()
+        return [_summary_from_row(row) for row in rows]
+
+    def get_session_detail(self, session_id: int) -> SessionDetail | None:
+        """Return a saved session with its connection, gaps, and drop events."""
+        session = self.get_session(session_id)
+        if session is None:
+            return None
+        connection = self.get_connection(session.connection_id)
+        if connection is None:
+            return None
+        return SessionDetail(
+            session=session,
+            connection=connection,
+            gaps=tuple(self.list_gaps(session_id)),
+            drop_events=tuple(self.list_speed_drops(session_id=session_id)),
+        )
+
+    def total_usage_bytes(self) -> int:
+        """Return the sum of downloaded and uploaded bytes across all sessions."""
+        row = self.connection.execute(
+            "SELECT COALESCE(SUM(rx_bytes + tx_bytes), 0) FROM sessions"
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def total_session_seconds(self) -> int:
+        """Return summed session duration, used to verify deletion invalidation."""
+        row = self.connection.execute(
+            "SELECT COALESCE(SUM(duration_seconds), 0) FROM sessions"
+        ).fetchone()
         return int(row[0]) if row else 0
 
     def update_session(self, item: Session) -> Session:
@@ -787,6 +1159,23 @@ def _session_from_row(row: sqlite3.Row) -> Session:
     )
 
 
+def _summary_from_row(row: sqlite3.Row) -> SessionSummary:
+    return SessionSummary(
+        id=row["id"],
+        connection_id=row["connection_id"],
+        connection_name=row["connection_name"],
+        connection_device_type=row["connection_device_type"],
+        started_at_utc=row["started_at_utc"],
+        ended_at_utc=row["ended_at_utc"],
+        duration_seconds=row["duration_seconds"],
+        rx_bytes=row["rx_bytes"],
+        tx_bytes=row["tx_bytes"],
+        state=row["state"],
+        gap_count=row["gap_count"],
+        drop_count=row["drop_count"],
+    )
+
+
 def _gap_from_row(row: sqlite3.Row) -> SessionGap:
     return SessionGap(
         id=row["id"],
@@ -900,6 +1289,15 @@ def _setting_from_row(row: sqlite3.Row) -> AppSetting:
 
 __all__ = [
     "Repository",
+    "IdentityError",
+    "IdentityMatch",
+    "ConnectionConfirmationRequired",
+    "normalize_nm_uuid",
+    "normalize_bssid",
+    "encode_identity_component",
+    "identity_candidates",
+    "compute_identity_key",
+    "is_provisional_identity",
     "open_connection",
     "initialize_database",
     "utc_now_iso",

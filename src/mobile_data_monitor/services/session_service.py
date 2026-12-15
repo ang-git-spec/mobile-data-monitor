@@ -23,12 +23,20 @@ from ..domain.models import Connection, Session, SessionCheckpoint, SessionGap, 
 from ..domain.units import format_utc, parse_utc
 from .clock import Clock, SystemClock
 from .logging_utils import get_diagnostic_logger
-from .repository import Repository
+from .repository import (
+    ConnectionConfirmationRequired,
+    Repository,
+    compute_identity_key,
+)
 from .traffic_source import CounterSample, TrafficSource, TrafficSourceError
 
 
 class SessionServiceError(RuntimeError):
     """Base class for session lifecycle errors."""
+
+
+class ConnectionChangeConfirmationRequired(SessionServiceError):
+    """A mid-session connection change needs an explicit user decision."""
 
 
 class SessionAlreadyActive(SessionServiceError):
@@ -41,6 +49,10 @@ class NoActiveSession(SessionServiceError):
 
 class MeasurementUnavailable(SessionServiceError):
     """A session could not start because counters were unreadable."""
+
+
+class DeletionNotConfirmed(SessionServiceError):
+    """A saved-session deletion was attempted without explicit confirmation."""
 
 
 @dataclass(frozen=True)
@@ -84,6 +96,7 @@ class SessionService:
         traffic_source: TrafficSource,
         clock: Clock | None = None,
         notifier=None,
+        network_manager=None,
         sample_interval_seconds: int = USAGE_SAMPLE_SECONDS,
         checkpoint_interval_seconds: int = CHECKPOINT_SECONDS,
     ) -> None:
@@ -91,6 +104,7 @@ class SessionService:
         self.traffic_source = traffic_source
         self.clock = clock or SystemClock()
         self.notifier = notifier
+        self.network_manager = network_manager
         self.sample_interval_seconds = sample_interval_seconds
         self.checkpoint_interval_seconds = checkpoint_interval_seconds
         self.logger = get_diagnostic_logger()
@@ -107,6 +121,10 @@ class SessionService:
         self._connection_available = True
         self._failure_started_utc: str | None = None
         self._failure_started_boottime: float | None = None
+        self._failure_reason: str | None = None
+        self._connection_blocked = False
+        self._pending_connection_change: Connection | None = None
+        self._needs_rebase = False
         self._last_down_mbps = 0.0
         self._last_up_mbps = 0.0
         self._last_eval_down_mbps = 0.0
@@ -130,6 +148,140 @@ class SessionService:
         """Return the last computed live snapshot without reading counters."""
         return self._last_snapshot
 
+    @property
+    def connection_blocked(self) -> bool:
+        """Return True while NetworkManager reports the designated hotspot unavailable."""
+        return self._connection_blocked
+
+    @property
+    def pending_connection_change(self) -> Connection | None:
+        """Return the observed replacement connection awaiting user confirmation."""
+        return self._pending_connection_change
+
+    # -- NetworkManager reconciliation ---------------------------------
+
+    def on_network_change(self, now_utc: str | None = None) -> LiveSnapshot:
+        """Reconcile cached NetworkManager state after a signal or focus refresh."""
+        return self.refresh_connection_state(now_utc=now_utc)
+
+    def refresh_connection_state(
+        self,
+        now_utc: str | None = None,
+        now_boottime: float | None = None,
+    ) -> LiveSnapshot:
+        """Pause, resume, or hold for confirmation based on NetworkManager state."""
+        if not self.is_active or self._session is None or self._connection is None:
+            return self.get_snapshot()
+        if self.network_manager is None:
+            return self.get_snapshot()
+
+        now_iso = now_utc or self.clock.now_utc_iso()
+        now_boot = self.clock.boottime() if now_boottime is None else now_boottime
+        try:
+            items = list(self.network_manager.list_connections())
+        except Exception as exc:  # defensive boundary around a local D-Bus adapter
+            self.logger.warning("network_manager_unavailable", str(exc))
+            self._pause_for_connection(
+                "network_manager_unavailable", now_iso, now_boot
+            )
+            return self._snapshot("paused")
+
+        target_key = self._connection.identity_key
+        same_identity = [item for item in items if self._identity_of(item) == target_key]
+        if same_identity and any(self._is_available(item) for item in same_identity):
+            self._pending_connection_change = None
+            self._resume_connection(now_iso, now_boot)
+            return self._snapshot("monitoring" if not self._connection_blocked else "paused")
+        interface = self._connection.interface_name
+        replacements = [
+            item
+            for item in items
+            if interface
+            and self._interface_of(item) == interface
+            and self._is_available(item)
+            and self._identity_of(item) != target_key
+        ]
+        if same_identity:
+            if len(replacements) == 1:
+                self._pending_connection_change = self._as_connection(replacements[0])
+            else:
+                self._pending_connection_change = None
+            self._pause_for_connection("connection_unavailable", now_iso, now_boot)
+            return self._snapshot("paused")
+
+        if len(replacements) == 1 and self._identity_of(replacements[0]) != target_key:
+            self._pending_connection_change = self._as_connection(replacements[0])
+        else:
+            self._pending_connection_change = None
+        self._pause_for_connection("connection_unavailable", now_iso, now_boot)
+        return self._snapshot("paused")
+
+    def request_connection_change(
+        self, connection: Connection, now_utc: str | None = None
+    ) -> LiveSnapshot:
+        """Request a mid-session change; count only after explicit confirmation."""
+        if not self.is_active:
+            raise NoActiveSession("no session is active")
+        if self._connection is not None and connection.identity_key == self._connection.identity_key:
+            return self.get_snapshot()
+        self._pending_connection_change = connection
+        now_iso = now_utc or self.clock.now_utc_iso()
+        self._pause_for_connection("connection_change_pending", now_iso, self.clock.boottime())
+        return self._snapshot("paused")
+
+    def confirm_connection_change(
+        self, connection: Connection, now_utc: str | None = None
+    ) -> LiveSnapshot:
+        """Apply a confirmed mid-session connection change without mixing counters."""
+        if not self.is_active or self._session is None or self._tracker is None:
+            raise NoActiveSession("no session is active")
+        if not connection.interface_name:
+            raise MeasurementUnavailable("the selected connection has no network interface")
+
+        now_iso = now_utc or self.clock.now_utc_iso()
+        now_boot = self.clock.boottime()
+
+        try:
+            initial = self.traffic_source.read_counters(connection.interface_name)
+        except TrafficSourceError as exc:
+            self._record_measurement_failure(exc, now_iso, now_boot)
+            raise MeasurementUnavailable(
+                f"cannot read traffic counters on {connection.interface_name} ({exc.kind})"
+            ) from exc
+
+        if self._failure_started_utc is not None:
+            self._close_connection_gap(now_iso, now_boot)
+        self._safe_insert_gap(
+            SessionGap(
+                session_id=self._session.id,
+                kind="connection",
+                started_at_utc=now_iso,
+                ended_at_utc=now_iso,
+                duration_seconds=0,
+                note=f"connection changed to {connection.display_name} (confirmed)",
+            )
+        )
+        self._tracker.rebase(
+            initial.rx_bytes, initial.tx_bytes, initial.read_at_monotonic
+        )
+        self._connection = connection
+        self._session.connection_id = connection.id or self._session.connection_id
+        self._session.updated_at_utc = now_iso
+        try:
+            self.repository.update_session(self._session)
+        except sqlite3.Error as exc:
+            self._record_disk_error(exc)
+        self._pending_connection_change = None
+        self._connection_blocked = False
+        self._connection_available = True
+        self._last_error = None
+        self._notify(
+            "Monitored connection changed",
+            f"Now counting only {connection.display_name}.",
+            kind="connection_changed",
+        )
+        return self._snapshot("monitoring")
+
     # -- lifecycle -----------------------------------------------------
 
     def start(
@@ -146,6 +298,11 @@ class SessionService:
         if not connection.interface_name:
             raise MeasurementUnavailable(
                 "the selected connection has no network interface"
+            )
+        if self.repository.requires_confirmation(connection.identity_key):
+            raise ConnectionConfirmationRequired(
+                "this provisional or ambiguous connection identity must be explicitly "
+                "confirmed before counting"
             )
 
         stored_connection = connection
@@ -191,6 +348,10 @@ class SessionService:
         self._connection_available = True
         self._failure_started_utc = None
         self._failure_started_boottime = None
+        self._failure_reason = None
+        self._connection_blocked = False
+        self._pending_connection_change = None
+        self._needs_rebase = False
         self._last_down_mbps = 0.0
         self._last_up_mbps = 0.0
         self._last_eval_down_mbps = 0.0
@@ -207,6 +368,10 @@ class SessionService:
 
         now_iso = now_utc or self.clock.now_utc_iso()
         now_boottime = self.clock.boottime()
+        if self.network_manager is not None:
+            self.refresh_connection_state(now_iso, now_boottime)
+            if self._connection_blocked:
+                return self._snapshot("paused")
         interface_name = self._connection.interface_name or ""
 
         try:
@@ -225,20 +390,23 @@ class SessionService:
         now_boottime = self.clock.boottime()
         interface_name = self._connection.interface_name if self._connection else ""
 
-        try:
-            final = self.traffic_source.read_counters(interface_name or "")
-        except TrafficSourceError as exc:
-            self._record_measurement_failure(exc, now_iso, now_boottime)
+        if self._connection_blocked:
             self._close_connection_gap(now_iso, now_boottime)
         else:
-            if self._failure_started_utc is not None:
+            try:
+                final = self.traffic_source.read_counters(interface_name or "")
+            except TrafficSourceError as exc:
+                self._record_measurement_failure(exc, now_iso, now_boottime)
                 self._close_connection_gap(now_iso, now_boottime)
-            update = self._tracker.update(
-                final.rx_bytes, final.tx_bytes, final.read_at_monotonic
-            )
-            self._record_gap_for_update(update, now_iso)
-            self._apply_update(update)
-            self._persist_sample(now_iso, now_boottime, update)
+            else:
+                if self._failure_started_utc is not None:
+                    self._close_connection_gap(now_iso, now_boottime)
+                update = self._tracker.update(
+                    final.rx_bytes, final.tx_bytes, final.read_at_monotonic
+                )
+                self._record_gap_for_update(update, now_iso)
+                self._apply_update(update)
+                self._persist_sample(now_iso, now_boottime, update)
 
         duration = self._current_duration(now_boottime)
         session = self._session
@@ -264,9 +432,125 @@ class SessionService:
         self._last_checkpoint_boottime = None
         self._failure_started_utc = None
         self._failure_started_boottime = None
+        self._failure_reason = None
+        self._connection_blocked = False
+        self._pending_connection_change = None
+        self._needs_rebase = False
         return snapshot
 
+    def delete_session(self, session_id: int, confirmed: bool = False) -> bool:
+        """Delete one saved session after explicit confirmation.
+
+        Deleting the active session is refused so an in-progress measurement cannot be
+        removed from under the live tracker. SQLite cascades to samples, gaps, the
+        checkpoint, and drop events, so statistics update immediately.
+        """
+        if not confirmed:
+            raise DeletionNotConfirmed(
+                "session deletion requires explicit confirmation"
+            )
+        if self._session is not None and self._session.id == session_id:
+            raise SessionAlreadyActive(
+                "stop the active session before deleting it"
+            )
+        return self.repository.delete_session(session_id)
+
     # -- internals -----------------------------------------------------
+
+    def _identity_of(self, item) -> str:
+        identity = getattr(item, "identity_key", None)
+        if identity:
+            return str(identity)
+        return compute_identity_key(
+            nm_uuid=getattr(item, "nm_uuid", None),
+            ssid=getattr(item, "ssid", None),
+            bssid=getattr(item, "bssid", None),
+            device_type=getattr(item, "device_type", "other"),
+            display_name=getattr(item, "display_name", None),
+            interface_name=getattr(item, "interface_name", None),
+        )
+
+    @staticmethod
+    def _interface_of(item) -> str | None:
+        interface = getattr(item, "interface_name", None)
+        return str(interface) if interface else None
+
+    def _is_available(self, item) -> bool:
+        checker = getattr(self.network_manager, "is_available", None)
+        if callable(checker):
+            try:
+                identifier = getattr(item, "connection_id", None)
+                if identifier is None:
+                    identifier = getattr(item, "id", None)
+                if identifier is not None:
+                    return bool(checker(identifier))
+            except Exception:  # pragma: no cover - defensive fake boundary
+                pass
+        state = getattr(item, "state", "available")
+        return state not in {"unavailable", "unknown"}
+
+    def _as_connection(self, item) -> Connection:
+        if isinstance(item, Connection):
+            return item
+        identifier = getattr(item, "connection_id", None)
+        if identifier is None:
+            identifier = getattr(item, "id", None)
+        if identifier is not None:
+            stored = self.repository.get_connection(int(identifier))
+            if stored is not None:
+                return stored
+        now_iso = self.clock.now_utc_iso()
+        return Connection(
+            id=identifier,
+            identity_key=self._identity_of(item),
+            nm_uuid=getattr(item, "nm_uuid", None),
+            ssid=getattr(item, "ssid", None),
+            bssid=getattr(item, "bssid", None),
+            interface_name=getattr(item, "interface_name", None),
+            device_type=getattr(item, "device_type", "other"),
+            display_name=getattr(item, "display_name", None) or "Connection",
+            first_seen_at_utc=now_iso,
+            last_seen_at_utc=now_iso,
+            created_at_utc=now_iso,
+            updated_at_utc=now_iso,
+        )
+
+    def _pause_for_connection(
+        self, reason: str, now_iso: str, now_boottime: float
+    ) -> None:
+        self._connection_available = False
+        self._connection_blocked = True
+        self._last_error = reason
+        if self._failure_started_utc is None:
+            self._failure_started_utc = now_iso
+            self._failure_started_boottime = now_boottime
+            self._failure_reason = reason
+            self._notify(
+                "Hotspot unavailable",
+                "Counting is paused and no other connection will be used.",
+                kind="connection_lost",
+            )
+
+    def _resume_connection(self, now_iso: str, now_boottime: float) -> None:
+        resumed_from_network = False
+        if (
+            self._failure_started_utc is not None
+            and self._failure_reason in {"connection_unavailable", "network_manager_unavailable"}
+        ):
+            resumed_from_network = True
+            self._close_connection_gap(now_iso, now_boottime)
+            self._notify(
+                "Hotspot reconnected",
+                "Counting resumed for the same hotspot.",
+                kind="connection_restored",
+            )
+        if resumed_from_network:
+            # Counters may have advanced while unavailable; set a fresh baseline on the
+            # next read instead of attributing that interval to the session.
+            self._needs_rebase = True
+        self._connection_blocked = False
+        self._connection_available = True
+        self._last_error = None
 
     def _handle_sample(
         self, sample: CounterSample, now_iso: str, now_boottime: float
@@ -283,6 +567,12 @@ class SessionService:
 
         self._connection_available = True
         self._last_error = None
+        if self._needs_rebase:
+            self._tracker.rebase(
+                sample.rx_bytes, sample.tx_bytes, sample.read_at_monotonic
+            )
+            self._needs_rebase = False
+            return self._snapshot("monitoring")
         update = self._tracker.update(
             sample.rx_bytes, sample.tx_bytes, sample.read_at_monotonic
         )
@@ -318,6 +608,7 @@ class SessionService:
         if first_failure:
             self._failure_started_utc = now_iso
             self._failure_started_boottime = now_boottime
+            self._failure_reason = "traffic_source"
             self._notify(
                 "Hotspot unavailable",
                 "Counting is paused and no other connection will be used.",
@@ -344,6 +635,7 @@ class SessionService:
         self._safe_insert_gap(gap)
         self._failure_started_utc = None
         self._failure_started_boottime = None
+        self._failure_reason = None
 
     def _record_gap_for_update(self, update: MeasurementUpdate, now_iso: str) -> None:
         if update.gap_kind is None or self._session is None:
@@ -509,4 +801,7 @@ __all__ = [
     "SessionAlreadyActive",
     "NoActiveSession",
     "MeasurementUnavailable",
+    "DeletionNotConfirmed",
+    "ConnectionChangeConfirmationRequired",
+    "ConnectionConfirmationRequired",
 ]

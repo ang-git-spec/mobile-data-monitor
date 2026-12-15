@@ -1,4 +1,4 @@
-"""Main application window: header bar, start/stop controls, and dashboard."""
+"""Main application window: header bar, navigation, start/stop controls, and views."""
 
 from __future__ import annotations
 
@@ -14,10 +14,11 @@ from ..constants import APP_NAME, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH  #
 from ..domain.models import Connection  # noqa: E402
 from ..services.session_service import LiveSnapshot  # noqa: E402
 from .dashboard_view import DashboardView  # noqa: E402
+from .history_view import HistoryView  # noqa: E402
 
 
 class MainWindow(Gtk.ApplicationWindow):
-    """Single-window shell for the live-session MVP."""
+    """Single-window shell with Dashboard and History navigation."""
 
     def __init__(
         self,
@@ -26,10 +27,13 @@ class MainWindow(Gtk.ApplicationWindow):
         on_start: Callable[[], None],
         on_stop: Callable[[], None],
         on_close: Callable[[], bool] | None = None,
+        history: HistoryView | None = None,
+        on_focus: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(application=application, title=APP_NAME)
         self.set_default_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
         self.dashboard = dashboard
+        self.history = history
         self.on_start = on_start
         self.on_stop = on_stop
         self.on_close = on_close
@@ -42,6 +46,19 @@ class MainWindow(Gtk.ApplicationWindow):
         title.add_css_class("title-large")
         header.set_title_widget(title)
 
+        nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        nav.add_css_class("linked")
+        self.dashboard_toggle = Gtk.ToggleButton(label="Dashboard")
+        self.dashboard_toggle.set_active(True)
+        self.dashboard_toggle.connect("clicked", lambda _button: self.show_dashboard())
+        nav.append(self.dashboard_toggle)
+        self.history_toggle = Gtk.ToggleButton(label="History")
+        self.history_toggle.set_group(self.dashboard_toggle)
+        self.history_toggle.connect("clicked", lambda _button: self.show_history())
+        self.history_toggle.set_sensitive(history is not None)
+        nav.append(self.history_toggle)
+        header.pack_start(nav)
+
         self.start_button = Gtk.Button(label="Start")
         self.start_button.add_css_class("suggested-action")
         self.start_button.connect("clicked", self._start_clicked)
@@ -52,19 +69,30 @@ class MainWindow(Gtk.ApplicationWindow):
         header.pack_end(self.start_button)
         self.set_titlebar(header)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
-        content.set_margin_top(24)
-        content.set_margin_bottom(24)
-        content.set_margin_start(24)
-        content.set_margin_end(24)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        content.set_margin_top(18)
+        content.set_margin_bottom(18)
+        content.set_margin_start(18)
+        content.set_margin_end(18)
         heading = Gtk.Label(label="Live data session")
         heading.set_xalign(0)
         heading.add_css_class("view-title")
         content.append(heading)
-        content.append(dashboard)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_vexpand(True)
+        self.stack.add_named(dashboard, "dashboard")
+        if history is not None:
+            self.stack.add_named(history, "history")
+        self.stack.set_visible_child_name("dashboard")
+        content.append(self.stack)
         self.set_child(content)
 
         self.connect("close-request", self._close_requested)
+        if on_focus is not None:
+            focus = Gtk.EventControllerFocus()
+            focus.connect("enter", lambda _controller: on_focus())
+            self.add_controller(focus)
         self._refresh_buttons()
 
     def set_connection(self, connection: Connection | None) -> None:
@@ -74,6 +102,29 @@ class MainWindow(Gtk.ApplicationWindow):
             connection.display_name if connection else None
         )
         self._refresh_buttons()
+
+    def set_connections(self, connections, designated_id: int | None = None) -> None:
+        """Update the explicit connection selector."""
+        self.dashboard.set_connections(connections, designated_id)
+
+    def set_default_route_warning(
+        self, connection, designated_id: int | None = None
+    ) -> None:
+        """Relay the default-route warning to the dashboard."""
+        self.dashboard.set_default_route_warning(connection, designated_id)
+
+    def show_dashboard(self) -> None:
+        """Switch to the live dashboard."""
+        self.dashboard_toggle.set_active(True)
+        self.stack.set_visible_child_name("dashboard")
+
+    def show_history(self) -> None:
+        """Switch to session history and refresh its current page."""
+        if self.history is None:
+            return
+        self.history_toggle.set_active(True)
+        self.stack.set_visible_child_name("history")
+        self.history.reload()
 
     def update(self, snapshot: LiveSnapshot) -> None:
         """Apply a live snapshot to the dashboard and button states."""

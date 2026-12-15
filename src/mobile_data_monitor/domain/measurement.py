@@ -123,6 +123,26 @@ class MeasurementTracker:
         self.counter_reset_count = 0
         self.discontinuity_count = 0
 
+    def rebase(
+        self, rx_bytes: int, tx_bytes: int, read_at_monotonic: float
+    ) -> None:
+        """Set a new counter baseline without discarding accumulated session totals.
+
+        This is used only after an explicitly confirmed connection change, so traffic
+        seen on the new link before confirmation is never attributed to the session.
+        """
+        if not self.started:
+            self.start(rx_bytes, tx_bytes, read_at_monotonic)
+            return
+        self._validate_counters(rx_bytes, tx_bytes)
+        self._previous_rx = int(rx_bytes)
+        self._previous_tx = int(tx_bytes)
+        self._previous_time = float(read_at_monotonic)
+        self._display_down.clear()
+        self._display_up.clear()
+        self._eval_down.clear()
+        self._eval_up.clear()
+
     def update(
         self, rx_bytes: int, tx_bytes: int, read_at_monotonic: float
     ) -> MeasurementUpdate:

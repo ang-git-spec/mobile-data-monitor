@@ -9,7 +9,9 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
 from ..domain.units import format_duration, format_gb, format_mbps  # noqa: E402
+from ..services.network_manager import ConnectionInfo  # noqa: E402
 from ..services.session_service import LiveSnapshot  # noqa: E402
+from .widgets import ConnectionSelector  # noqa: E402
 
 _STATE_LABELS = {
     "idle": "Idle",
@@ -22,7 +24,11 @@ _STATE_LABELS = {
 class DashboardView(Gtk.Box):
     """Live session readout with explicit empty, warning, and error states."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        on_designate=None,
+        on_refresh=None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.add_css_class("dashboard")
 
@@ -49,6 +55,25 @@ class DashboardView(Gtk.Box):
         self.error_label.add_css_class("error-label")
         self.error_label.set_visible(False)
         self.append(self.error_label)
+
+        self.connection_selector = ConnectionSelector(
+            on_designate=on_designate, on_refresh=on_refresh
+        )
+        self.append(self.connection_selector)
+
+        self.route_warning_label = Gtk.Label(label="")
+        self.route_warning_label.set_xalign(0)
+        self.route_warning_label.set_wrap(True)
+        self.route_warning_label.add_css_class("warning-label")
+        self.route_warning_label.set_visible(False)
+        self.append(self.route_warning_label)
+
+        self.excluded_label = Gtk.Label(label="")
+        self.excluded_label.set_xalign(0)
+        self.excluded_label.set_wrap(True)
+        self.excluded_label.add_css_class("empty-label")
+        self.excluded_label.set_visible(False)
+        self.append(self.excluded_label)
 
         grid = Gtk.Grid(column_spacing=18, row_spacing=18)
         grid.set_halign(Gtk.Align.START)
@@ -95,6 +120,45 @@ class DashboardView(Gtk.Box):
                 "No hotspot is designated yet. Choose and confirm the phone hotspot "
                 "before starting a measurement."
             )
+
+    def set_connections(
+        self,
+        connections,
+        designated_id: int | None = None,
+    ) -> None:
+        """Show discovered connections without auto-selecting a hotspot."""
+        self.connection_selector.set_connections(connections, designated_id)
+        excluded = [
+            info.display_name for info in connections if info.is_excluded
+        ]
+        if excluded:
+            self.excluded_label.set_text(
+                "Excluded from hotspot candidacy: " + ", ".join(excluded)
+            )
+            self.excluded_label.set_visible(True)
+        else:
+            self.excluded_label.set_visible(False)
+
+    def set_default_route_warning(
+        self, connection: ConnectionInfo | None, designated_id: int | None = None
+    ) -> None:
+        """Warn when the default route is not the explicitly designated hotspot."""
+        if connection is None:
+            self.route_warning_label.set_visible(False)
+            return
+        if connection.connection_id is not None and connection.connection_id == designated_id:
+            self.route_warning_label.set_visible(False)
+            return
+        self.route_warning_label.set_text(
+            f"Warning: the system default route is {connection.display_name}, "
+            "not the designated hotspot. Only the designated interface is counted; "
+            "other traffic is ignored."
+        )
+        self.route_warning_label.set_visible(True)
+
+    def set_selector_error(self, message: str | None) -> None:
+        """Relay a NetworkManager availability or permission warning."""
+        self.connection_selector.set_error(message)
 
     def set_empty_state(self, message: str | None) -> None:
         """Show or clear the non-error empty-state message."""

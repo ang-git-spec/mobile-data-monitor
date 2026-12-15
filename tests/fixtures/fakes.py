@@ -66,9 +66,12 @@ class FakeTrafficSource:
         rx_step: int = 0,
         tx_step: int = 0,
         script: Sequence[object] | None = None,
+        counters_by_interface: dict[str, tuple[int, int]] | None = None,
+        steps_by_interface: dict[str, tuple[int, int]] | None = None,
     ) -> None:
         self.clock = clock
         self.read_count = 0
+        self.interfaces_read: list[str] = []
         self._rx = initial_rx
         self._tx = initial_tx
         self.rx_step = rx_step
@@ -76,13 +79,34 @@ class FakeTrafficSource:
         self._initial_rx = initial_rx
         self._initial_tx = initial_tx
         self._script: list[object] = list(script or [])
+        self._interface_counters = dict(counters_by_interface or {})
+        self._interface_steps = dict(steps_by_interface or {})
+        self._interface_reads: dict[str, int] = {
+            name: 0 for name in self._interface_counters
+        }
 
     def read_counters(self, interface_name: str = "wlan0"):
         """Return the next scripted counter value or raise a scripted exception."""
         from mobile_data_monitor.services.traffic_source import CounterSample
 
         self.read_count += 1
+        self.interfaces_read.append(interface_name)
         now = self.clock.boottime() if self.clock is not None else float(self.read_count)
+        if self._interface_counters:
+            if interface_name not in self._interface_counters:
+                from mobile_data_monitor.services.traffic_source import InterfaceMissingError
+
+                raise InterfaceMissingError(f"{interface_name} is missing")
+            reads = self._interface_reads.get(interface_name, 0)
+            base_rx, base_tx = self._interface_counters[interface_name]
+            rx_step, tx_step = self._interface_steps.get(interface_name, (0, 0))
+            self._interface_reads[interface_name] = reads + 1
+            return CounterSample(
+                interface_name,
+                int(base_rx + rx_step * reads),
+                int(base_tx + tx_step * reads),
+                now,
+            )
         if self._script:
             item = self._script.pop(0)
             if isinstance(item, BaseException):
@@ -109,20 +133,31 @@ class FakeTrafficSource:
     def reset_read_count(self) -> None:
         """Reset the read counter and simulated counters to their initial values."""
         self.read_count = 0
+        self.interfaces_read.clear()
         self._rx = self._initial_rx
         self._tx = self._initial_tx
+        self._interface_reads = {name: 0 for name in self._interface_counters}
 
 
 class FakeNetworkManager:
     """Minimal in-memory implementation of the domain-facing NM contract."""
 
-    def __init__(self, connections: Sequence[Connection] | None = None) -> None:
+    def __init__(
+        self,
+        connections: Sequence[Connection] | None = None,
+        default_route_id: int | None = None,
+    ) -> None:
         self.connections = list(connections or [])
         self.designated_id: int | None = None
         self.callbacks: list[Callable[[], None]] = []
         self.refresh_count = 0
-        self.default_route_id: int | None = None
+        self.default_route_id: int | None = default_route_id
         self.link_quality: dict[int, int | None] = {}
+        self.availability: dict[int, bool] = {
+            connection.id: True
+            for connection in self.connections
+            if connection.id is not None
+        }
 
     def list_connections(self) -> list[Connection]:
         return list(self.connections)
@@ -145,11 +180,44 @@ class FakeNetworkManager:
     def get_link_quality(self, connection_id: int) -> int | None:
         return self.link_quality.get(connection_id)
 
+    def is_available(self, connection_id: int) -> bool:
+        return self.availability.get(connection_id, True)
+
     def is_default_route(self, connection_id: int) -> bool:
         return self.default_route_id == connection_id
 
+    def mark_unavailable(self, connection_id: int, emit: bool = True) -> None:
+        self.availability[connection_id] = False
+        if emit:
+            self.refresh()
+
+    def mark_available(self, connection_id: int, emit: bool = True) -> None:
+        self.availability[connection_id] = True
+        if emit:
+            self.refresh()
+
+    def set_default_route(self, connection_id: int | None, emit: bool = True) -> None:
+        self.default_route_id = connection_id
+        if emit:
+            self.refresh()
+
+    def add_connection(self, connection: Connection, emit: bool = True) -> None:
+        self.connections.append(connection)
+        if connection.id is not None:
+            self.availability.setdefault(connection.id, True)
+        if emit:
+            self.refresh()
+
+    def remove_connection(self, connection_id: int, emit: bool = True) -> None:
+        self.connections = [c for c in self.connections if c.id != connection_id]
+        if emit:
+            self.refresh()
+
     def set_connections(self, connections: Sequence[Connection]) -> None:
         self.connections = list(connections)
+        for connection in self.connections:
+            if connection.id is not None:
+                self.availability.setdefault(connection.id, True)
         self.refresh()
 
     def emit_change(self) -> None:
