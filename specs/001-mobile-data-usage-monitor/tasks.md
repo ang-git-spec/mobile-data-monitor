@@ -259,21 +259,21 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ### Tests for User Story 8 (REQUIRED)
 
-- [ ] T100 [P] [US8] Write unit tests for baseline warm-up median, at least 10 minutes of observations, upward-only adaptation, freeze-during-drop, and recalibration in `tests/unit/test_baseline.py`.
-- [ ] T101 [P] [US8] Write unit tests for drop detection at 50%/2 minutes during continuous transfer, brief dips, idle periods, and sparse traffic in `tests/unit/test_speed_drop_detection.py`.
-- [ ] T102 [P] [US8] Write integration tests for one event per degradation, recovery before a new event, the suspected label, and one notification in `tests/integration/test_drop_events.py`.
-- [ ] T103 [P] [US8] Write integration tests for link-quality context present and unavailable in `tests/integration/test_drop_link_quality.py`.
+- [X] T100 [P] [US8] Write unit tests for baseline warm-up median, at least 10 minutes of observations, upward-only adaptation, freeze-during-drop, and recalibration in `tests/unit/test_baseline.py`.
+- [X] T101 [P] [US8] Write unit tests for drop detection at 50%/2 minutes during continuous transfer, brief dips, idle periods, and sparse traffic in `tests/unit/test_speed_drop_detection.py`.
+- [X] T102 [P] [US8] Write integration tests for one event per degradation, recovery before a new event, the suspected label, and one notification in `tests/integration/test_drop_events.py`.
+- [X] T103 [P] [US8] Write integration tests for link-quality context present and unavailable in `tests/integration/test_drop_link_quality.py`.
 
 ### Implementation for User Story 8
 
-- [ ] T104 [P] [US8] Implement baseline estimation in `src/mobile_data_monitor/domain/baseline.py`: 10-minute median warm-up, upward-only adaptation, freeze during a suspected drop, and recalibration.
-- [ ] T105 [P] [US8] Implement the suspected drop detector in `src/mobile_data_monitor/domain/baseline.py`: 60-second rolling average, configurable percentage/duration (defaults 50%/2 minutes), and continuous-active-transfer criterion.
-- [ ] T106 [US8] Persist baselines and drop events through `src/mobile_data_monitor/services/repository.py` using `data-model.md` `speed_baselines.mbps`, `speed_baselines.observation_seconds`, `speed_baselines.sample_count`, `speed_drop_events.observed_mbps`, `speed_drop_events.baseline_mbps`, `speed_drop_events.cycle_usage_bytes`, and `speed_drop_events.status`.
-- [ ] T107 [US8] Integrate baseline and drop evaluation into `src/mobile_data_monitor/services/session_service.py` at 60-second sample boundaries.
-- [ ] T108 [US8] Add baseline status, observation count, and suspected-drop indicator to `src/mobile_data_monitor/ui/dashboard_view.py`.
-- [ ] T109 [US8] Wire suspected-drop notifications through `src/mobile_data_monitor/services/notification_service.py` with standardized "suspected" wording, one notification per event, and a transactional `speed_drop_events.notified_at_utc` update after sending so a restart cannot re-notify the same event.
-- [ ] T110 [US8] Implement the user baseline recalibration action in `src/mobile_data_monitor/ui/settings_dialog.py`, invoked from `src/mobile_data_monitor/ui/dashboard_view.py`.
-- [ ] T111 [US8] Read and persist link-quality context from the NetworkManager access-point `Strength` property when available, showing "unavailable" otherwise.
+- [X] T104 [P] [US8] Implement baseline estimation in `src/mobile_data_monitor/domain/baseline.py`: 10-minute median warm-up, upward-only adaptation, freeze during a suspected drop, and recalibration.
+- [X] T105 [P] [US8] Implement the suspected drop detector in `src/mobile_data_monitor/domain/baseline.py`: 60-second rolling average, configurable percentage/duration (defaults 50%/2 minutes), and continuous-active-transfer criterion.
+- [X] T106 [US8] Persist baselines and drop events through `src/mobile_data_monitor/services/repository.py` using `data-model.md` `speed_baselines.mbps`, `speed_baselines.observation_seconds`, `speed_baselines.sample_count`, `speed_drop_events.observed_mbps`, `speed_drop_events.baseline_mbps`, `speed_drop_events.cycle_usage_bytes`, and `speed_drop_events.status`.
+- [X] T107 [US8] Integrate baseline and drop evaluation into `src/mobile_data_monitor/services/session_service.py` at 60-second sample boundaries.
+- [X] T108 [US8] Add baseline status, observation count, and suspected-drop indicator to `src/mobile_data_monitor/ui/dashboard_view.py`.
+- [X] T109 [US8] Wire suspected-drop notifications through `src/mobile_data_monitor/services/notification_service.py` with standardized "suspected" wording, one notification per event, and a transactional `speed_drop_events.notified_at_utc` update after sending so a restart cannot re-notify the same event.
+- [X] T110 [US8] Implement the user baseline recalibration action in `src/mobile_data_monitor/ui/settings_dialog.py`, invoked from `src/mobile_data_monitor/ui/dashboard_view.py`.
+- [X] T111 [US8] Read and persist link-quality context from the NetworkManager access-point `Strength` property when available, showing "unavailable" otherwise.
 
 **Checkpoint**: Sustained drops are detected and labeled suspected; brief dips, idle periods, and sparse traffic are ignored.
 
@@ -287,18 +287,18 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ### Tests for User Story 9 (REQUIRED)
 
-- [ ] T112 [P] [US9] Write unit tests for cumulative cycle usage, min-max range, median, and insufficient-data behavior in `tests/unit/test_correlation.py`.
-- [ ] T113 [P] [US9] Write integration tests for cycle start/reset preserving history, month-length clamping, anchor-date changes, boundary calculation across month ends, event listing, and at-least-three versus fewer-than-three events in `tests/integration/test_correlation_service.py`.
-- [ ] T114 [P] [US9] Write an integration test for deleting a drop event and falling back to the insufficient-data state in `tests/integration/test_correlation_deletion.py`.
+- [X] T112 [P] [US9] Write unit tests for cumulative cycle usage, min-max range, median, and insufficient-data behavior in `tests/unit/test_correlation.py`.
+- [X] T113 [P] [US9] Write integration tests for cycle start/reset preserving history, month-length clamping, anchor-date changes, boundary calculation across month ends, event listing, and at-least-three versus fewer-than-three events in `tests/integration/test_correlation_service.py`.
+- [X] T114 [P] [US9] Write an integration test for deleting a drop event and falling back to the insufficient-data state in `tests/integration/test_correlation_deletion.py`.
 
 ### Implementation for User Story 9
 
-- [ ] T115 [P] [US9] Implement correlation calculations in `src/mobile_data_monitor/domain/correlation.py`: observed range, median, sample count, estimate labeling, and no estimate below three events.
-- [ ] T116 [US9] Implement usage cycle configuration and reset in `src/mobile_data_monitor/services/repository.py` and `src/mobile_data_monitor/services/session_service.py` using `data-model.md` `usage_cycles.start_day`, `usage_cycles.anchor_date`, and `usage_cycles.reset_at_utc`. Accept start days 1–31, clamp the boundary to the last day of shorter months (for example, 31 becomes 30 in April and 28/29 in February), apply the documented current/previous-month boundary search, set `anchor_date` when `start_day` changes, and never delete sessions or samples on reset.
-- [ ] T117 [US9] Implement the cumulative cycle usage query in `src/mobile_data_monitor/services/repository.py` using `data-model.md` `usage_samples.rx_delta_bytes` and `usage_samples.tx_delta_bytes`.
-- [ ] T118 [US9] Implement `src/mobile_data_monitor/ui/correlation_view.py` listing events and showing observed range, median, sample count, estimate label, and insufficient-data state.
-- [ ] T119 [US9] Implement cycle start and reset controls in `src/mobile_data_monitor/ui/settings_dialog.py`.
-- [ ] T120 [US9] Integrate correlation navigation and refresh after new drop events in `src/mobile_data_monitor/ui/main_window.py`.
+- [X] T115 [P] [US9] Implement correlation calculations in `src/mobile_data_monitor/domain/correlation.py`: observed range, median, sample count, estimate labeling, and no estimate below three events.
+- [X] T116 [US9] Implement usage cycle configuration and reset in `src/mobile_data_monitor/services/repository.py` and `src/mobile_data_monitor/services/session_service.py` using `data-model.md` `usage_cycles.start_day`, `usage_cycles.anchor_date`, and `usage_cycles.reset_at_utc`. Accept start days 1–31, clamp the boundary to the last day of shorter months (for example, 31 becomes 30 in April and 28/29 in February), apply the documented current/previous-month boundary search, set `anchor_date` when `start_day` changes, and never delete sessions or samples on reset.
+- [X] T117 [US9] Implement the cumulative cycle usage query in `src/mobile_data_monitor/services/repository.py` using `data-model.md` `usage_samples.rx_delta_bytes` and `usage_samples.tx_delta_bytes`.
+- [X] T118 [US9] Implement `src/mobile_data_monitor/ui/correlation_view.py` listing events and showing observed range, median, sample count, estimate label, and insufficient-data state.
+- [X] T119 [US9] Implement cycle start and reset controls in `src/mobile_data_monitor/ui/settings_dialog.py`.
+- [X] T120 [US9] Integrate correlation navigation and refresh after new drop events in `src/mobile_data_monitor/ui/main_window.py`.
 
 **Checkpoint**: Correlation never invents an estimate, never requires a known FUP limit, and preserves history on reset.
 

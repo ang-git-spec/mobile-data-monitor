@@ -13,13 +13,26 @@ from datetime import timedelta
 
 from ..constants import (
     CHECKPOINT_SECONDS,
+    DEFAULT_DROP_DURATION_SECONDS,
+    DEFAULT_DROP_THRESHOLD_PERCENT,
     DISCONTINUITY_SECONDS,
     DISPLAY_WINDOW_SAMPLES,
     EVALUATION_WINDOW_SAMPLES,
+    SETTING_DROP_DURATION_SECONDS,
+    SETTING_DROP_THRESHOLD_PERCENT,
     USAGE_SAMPLE_SECONDS,
 )
+from ..domain.baseline import BaselineEstimator, SpeedDropDetector
 from ..domain.measurement import MeasurementTracker, MeasurementUpdate
-from ..domain.models import Connection, Session, SessionCheckpoint, SessionGap, UsageSample
+from ..domain.models import (
+    Connection,
+    Session,
+    SessionCheckpoint,
+    SessionGap,
+    SpeedBaseline,
+    SpeedDropEvent,
+    UsageSample,
+)
 from ..domain.units import format_utc, parse_utc
 from .clock import Clock, SystemClock
 from .logging_utils import get_diagnostic_logger
@@ -75,6 +88,14 @@ class LiveSnapshot:
     counter_reset_count: int = 0
     last_sample_at_utc: str | None = None
     last_error: str | None = None
+    baseline_down_mbps: float | None = None
+    baseline_up_mbps: float | None = None
+    baseline_observation_seconds: int = 0
+    baseline_sample_count: int = 0
+    suspected_drop: bool = False
+    drop_threshold_percent: int = DEFAULT_DROP_THRESHOLD_PERCENT
+    drop_duration_seconds: int = DEFAULT_DROP_DURATION_SECONDS
+    link_quality: int | None = None
 
     @property
     def total_bytes(self) -> int:
@@ -132,6 +153,13 @@ class SessionService:
         self._last_error: str | None = None
         self._last_snapshot = LiveSnapshot()
         self._change_listeners: list[object] = []
+        self._drop_listeners: list[object] = []
+        self._baseline_estimators: dict[str, BaselineEstimator] = {}
+        self._drop_detectors: dict[str, SpeedDropDetector] = {}
+        self._active_drop_events: dict[str, SpeedDropEvent] = {}
+        self._drop_threshold_percent = DEFAULT_DROP_THRESHOLD_PERCENT
+        self._drop_duration_seconds = DEFAULT_DROP_DURATION_SECONDS
+        self._last_link_quality: int | None = None
 
     # -- change listeners ----------------------------------------------
 
@@ -157,6 +185,25 @@ class SessionService:
             except Exception:  # pragma: no cover - defensive UI boundary
                 self.logger.warning(
                     "change_listener_failed", "history change listener failed"
+                )
+
+    def add_drop_listener(self, listener) -> None:
+        """Register a callback invoked when a suspected drop event is recorded."""
+        if listener not in self._drop_listeners:
+            self._drop_listeners.append(listener)
+
+    def remove_drop_listener(self, listener) -> None:
+        """Unregister a suspected-drop listener."""
+        if listener in self._drop_listeners:
+            self._drop_listeners.remove(listener)
+
+    def _notify_drop_listeners(self, event: SpeedDropEvent) -> None:
+        for listener in list(self._drop_listeners):
+            try:
+                listener(event)
+            except Exception:  # pragma: no cover - defensive UI boundary
+                self.logger.warning(
+                    "drop_listener_failed", "drop listener failed"
                 )
 
     # -- public state --------------------------------------------------
@@ -384,6 +431,8 @@ class SessionService:
         self._last_eval_down_mbps = 0.0
         self._last_eval_up_mbps = 0.0
         self._last_error = None
+        self._last_link_quality = None
+        self._initialize_drop_detection(stored_connection)
 
         self._persist_checkpoint(now_iso, now_boottime)
         return self._snapshot("monitoring")
@@ -478,6 +527,8 @@ class SessionService:
             (checkpoint.up_mbps_60s or 0.0) if checkpoint is not None else 0.0
         )
         self._last_error = None
+        self._last_link_quality = None
+        self._initialize_drop_detection(connection)
 
         self._persist_checkpoint(now_iso, now_boottime)
         return self._snapshot("monitoring")
@@ -528,6 +579,9 @@ class SessionService:
                 self._record_gap_for_update(update, now_iso)
                 self._apply_update(update)
                 self._persist_sample(now_iso, now_boottime, update)
+
+        for direction in list(self._active_drop_events):
+            self._close_suspected_drop(direction, now_iso)
 
         duration = self._current_duration(now_boottime)
         session = self._session
@@ -808,6 +862,8 @@ class SessionService:
             return
         rx_delta = max(0, self._tracker.rx_bytes_total - self._last_sample_rx)
         tx_delta = max(0, self._tracker.tx_bytes_total - self._last_sample_tx)
+        link_quality = self._read_link_quality()
+        self._last_link_quality = link_quality
         sample = UsageSample(
             session_id=self._session.id,
             sampled_at_utc=now_iso,
@@ -818,6 +874,7 @@ class SessionService:
             tx_delta_bytes=tx_delta,
             down_mbps=update.eval_down_mbps,
             up_mbps=update.eval_up_mbps,
+            link_quality=link_quality,
         )
         try:
             self.repository.insert_usage_sample(sample)
@@ -828,6 +885,7 @@ class SessionService:
         self._last_sample_utc = now_iso
         self._last_sample_rx = self._tracker.rx_bytes_total
         self._last_sample_tx = self._tracker.tx_bytes_total
+        self._evaluate_drop_detection(now_iso, update, interval)
 
     def _persist_checkpoint(self, now_iso: str, now_boottime: float) -> None:
         if self._tracker is None or self._session is None:
@@ -869,6 +927,253 @@ class SessionService:
         elapsed = max(0.0, now_boottime - self._started_boottime)
         return max(0, int(elapsed) - self._session.recovery_gap_seconds)
 
+    # -- baselines, cycles, and drop detection --------------------------
+
+    def _setting_int(self, key: str, default: int) -> int:
+        value = self.repository.get_setting_value(key)
+        if value is None:
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    def _initialize_drop_detection(self, connection: Connection) -> None:
+        percent = self._setting_int(
+            SETTING_DROP_THRESHOLD_PERCENT, DEFAULT_DROP_THRESHOLD_PERCENT
+        )
+        duration = self._setting_int(
+            SETTING_DROP_DURATION_SECONDS, DEFAULT_DROP_DURATION_SECONDS
+        )
+        self._drop_threshold_percent = (
+            percent if 1 <= percent <= 100 else DEFAULT_DROP_THRESHOLD_PERCENT
+        )
+        self._drop_duration_seconds = (
+            duration if duration > 0 else DEFAULT_DROP_DURATION_SECONDS
+        )
+        self._baseline_estimators = {}
+        self._drop_detectors = {}
+        self._active_drop_events = {}
+        for direction in ("down", "up"):
+            stored = (
+                self.repository.get_baseline(connection.id, direction)
+                if connection.id is not None
+                else None
+            )
+            estimator = BaselineEstimator.from_stored(stored, direction=direction)
+            detector = SpeedDropDetector(
+                direction=direction,
+                threshold_percent=self._drop_threshold_percent,
+                duration_seconds=self._drop_duration_seconds,
+            )
+            active = (
+                self.repository.get_active_speed_drop(connection.id, direction)
+                if connection.id is not None
+                else None
+            )
+            self._baseline_estimators[direction] = estimator
+            self._drop_detectors[direction] = detector
+            self._active_drop_events[direction] = active
+            if active is not None:
+                estimator.freeze()
+                detector.activate()
+
+    def recalibrate_baseline(self) -> int | None:
+        """Discard the monitored (or designated) connection's stored baselines."""
+        connection = self._connection or self.repository.get_designated_connection()
+        if connection is None or connection.id is None:
+            raise SessionServiceError("no connection is available to recalibrate")
+        for estimator in self._baseline_estimators.values():
+            estimator.recalibrate()
+        for detector in self._drop_detectors.values():
+            detector.reset()
+        self.repository.delete_baselines(connection.id)
+        self.notify_statistics_changed()
+        return connection.id
+
+    def configure_drop_detection(
+        self, threshold_percent: int, duration_seconds: int
+    ) -> None:
+        """Apply new detection settings to live detectors."""
+        percent = int(threshold_percent)
+        duration = int(duration_seconds)
+        if not 1 <= percent <= 100:
+            raise ValueError("threshold_percent must be from 1 to 100")
+        if duration <= 0:
+            raise ValueError("duration_seconds must be positive")
+        self._drop_threshold_percent = percent
+        self._drop_duration_seconds = duration
+        for detector in self._drop_detectors.values():
+            detector.configure(percent, duration)
+
+    def set_cycle_start_day(self, start_day: int):
+        """Persist the usage-cycle start day anchored at the change date."""
+        cycle = self.repository.set_cycle_start_day(
+            start_day, self.clock.now_utc_iso()
+        )
+        self.notify_statistics_changed()
+        return cycle
+
+    def reset_cycle_usage(self):
+        """Reset the cumulative cycle counter without deleting session history."""
+        cycle = self.repository.reset_cycle_usage(self.clock.now_utc_iso())
+        self.notify_statistics_changed()
+        return cycle
+
+    def _evaluate_drop_detection(
+        self, now_iso: str, update: MeasurementUpdate, interval: int
+    ) -> None:
+        """Evaluate baseline and suspected drops at a 60-second sample boundary."""
+        if self._session is None or self._connection is None:
+            return
+        connection_id = self._connection.id
+        per_direction = {
+            "down": (update.rx_delta_bytes, update.eval_down_mbps),
+            "up": (update.tx_delta_bytes, update.eval_up_mbps),
+        }
+        for direction, (delta_bytes, observed) in per_direction.items():
+            estimator = self._baseline_estimators.get(direction)
+            detector = self._drop_detectors.get(direction)
+            if estimator is None or detector is None:
+                continue
+            active = delta_bytes > 0
+            evaluation = detector.observe(
+                observed,
+                estimator.estimate.mbps,
+                active_transfer=active,
+                interval_seconds=interval,
+            )
+            if detector.is_active:
+                estimator.freeze()
+            else:
+                estimator.unfreeze()
+            estimate = estimator.observe(
+                observed,
+                active=active,
+                interval_seconds=interval,
+                now_utc=now_iso,
+            )
+            if estimate.is_established and connection_id is not None:
+                try:
+                    self.repository.upsert_baseline(
+                        SpeedBaseline(
+                            connection_id=connection_id,
+                            direction=direction,
+                            mbps=estimate.mbps,
+                            observation_seconds=estimate.observation_seconds,
+                            sample_count=estimate.sample_count,
+                            established_at_utc=estimate.established_at_utc or now_iso,
+                            updated_at_utc=now_iso,
+                        )
+                    )
+                except sqlite3.Error as exc:
+                    self._record_disk_error(exc)
+            if evaluation.triggered:
+                self._record_suspected_drop(direction, evaluation, now_iso)
+            elif evaluation.recovered:
+                self._close_suspected_drop(direction, now_iso)
+
+    def _record_suspected_drop(
+        self, direction: str, evaluation, now_iso: str
+    ) -> None:
+        if self._session is None or self._connection is None:
+            return
+        if self._active_drop_events.get(direction) is not None:
+            return
+        # One event per degradation: the first direction that triggers owns it, and
+        # the other direction is only recorded when it drops on its own.
+        if any(event is not None for event in self._active_drop_events.values()):
+            return
+        if self._connection.id is None:
+            return
+        try:
+            cycle = self.repository.ensure_usage_cycle(now_iso)
+            cycle_usage = self.repository.cycle_usage_bytes(cycle, now_iso)
+        except sqlite3.Error:
+            cycle_usage = 0
+        event = SpeedDropEvent(
+            session_id=self._session.id,
+            connection_id=self._connection.id,
+            direction=direction,
+            started_at_utc=now_iso,
+            observed_mbps=evaluation.observed_mbps,
+            baseline_mbps=evaluation.baseline_mbps,
+            cycle_usage_bytes=cycle_usage,
+            link_quality=self._last_link_quality,
+            created_at_utc=now_iso,
+        )
+        try:
+            event = self.repository.insert_speed_drop(event)
+        except sqlite3.Error as exc:
+            self._record_disk_error(exc)
+            return
+        self._active_drop_events[direction] = event
+        self._notify_suspected_drop(event, now_iso)
+        self.notify_statistics_changed()
+        self._notify_drop_listeners(event)
+
+    def _notify_suspected_drop(self, event: SpeedDropEvent, now_iso: str) -> None:
+        if self.notifier is not None:
+            try:
+                sender = getattr(self.notifier, "suspected_drop", None)
+                if callable(sender):
+                    sender(event)
+                else:
+                    direction = "download" if event.direction == "down" else "upload"
+                    self.notifier.notify(
+                        "Suspected speed drop",
+                        f"Suspected drop: {direction} speed "
+                        f"{event.observed_mbps:.2f} Mbps "
+                        f"(baseline {event.baseline_mbps:.2f} Mbps).",
+                        kind="suspected_drop",
+                    )
+            except Exception:  # pragma: no cover - notifications are best-effort
+                self.logger.warning(
+                    "notification_failed", "local notification failed"
+                )
+        if event.id is not None:
+            try:
+                self.repository.mark_speed_drop_notified(event.id, now_iso)
+            except sqlite3.Error as exc:
+                self._record_disk_error(exc)
+
+    def _close_suspected_drop(self, direction: str, now_iso: str) -> None:
+        event = self._active_drop_events.get(direction)
+        if event is None:
+            return
+        event.ended_at_utc = now_iso
+        try:
+            self.repository.update_speed_drop(event)
+        except sqlite3.Error as exc:
+            self._record_disk_error(exc)
+        self._active_drop_events[direction] = None
+
+    def _read_link_quality(self) -> int | None:
+        if self.network_manager is None or self._connection is None:
+            return None
+        if self._connection.id is None:
+            return None
+        getter = getattr(self.network_manager, "get_link_quality", None)
+        if not callable(getter):
+            return None
+        try:
+            value = getter(self._connection.id)
+        except Exception:  # pragma: no cover - defensive adapter boundary
+            return None
+        if value is None:
+            return None
+        try:
+            quality = int(value)
+        except (TypeError, ValueError):
+            return None
+        return quality if 0 <= quality <= 100 else None
+
+    def _baseline_value(self, direction: str) -> float | None:
+        estimator = self._baseline_estimators.get(direction)
+        if estimator is None:
+            return None
+        return estimator.estimate.mbps
+
     def _snapshot(self, state: str) -> LiveSnapshot:
         session = self._session
         tracker = self._tracker
@@ -891,6 +1196,22 @@ class SessionService:
             counter_reset_count=tracker.counter_reset_count,
             last_sample_at_utc=self._last_sample_utc,
             last_error=self._last_error,
+            baseline_down_mbps=self._baseline_value("down"),
+            baseline_up_mbps=self._baseline_value("up"),
+            baseline_observation_seconds=max(
+                (item.estimate.observation_seconds for item in self._baseline_estimators.values()),
+                default=0,
+            ),
+            baseline_sample_count=max(
+                (item.estimate.sample_count for item in self._baseline_estimators.values()),
+                default=0,
+            ),
+            suspected_drop=any(
+                event is not None for event in self._active_drop_events.values()
+            ),
+            drop_threshold_percent=self._drop_threshold_percent,
+            drop_duration_seconds=self._drop_duration_seconds,
+            link_quality=self._last_link_quality,
         )
         self._last_snapshot = snapshot
         return snapshot

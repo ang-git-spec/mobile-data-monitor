@@ -14,6 +14,7 @@ from ..constants import APP_NAME, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH  #
 from ..domain.models import Connection  # noqa: E402
 from ..services.session_service import LiveSnapshot  # noqa: E402
 from .alerts_view import AlertsView  # noqa: E402
+from .correlation_view import CorrelationView  # noqa: E402
 from .dashboard_view import DashboardView  # noqa: E402
 from .history_view import HistoryView  # noqa: E402
 from .recovery_dialog import RecoveryDialog  # noqa: E402
@@ -32,12 +33,14 @@ class MainWindow(Gtk.ApplicationWindow):
         history: HistoryView | None = None,
         on_focus: Callable[[], None] | None = None,
         alerts: AlertsView | None = None,
+        correlation: CorrelationView | None = None,
     ) -> None:
         super().__init__(application=application, title=APP_NAME)
         self.set_default_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
         self.dashboard = dashboard
         self.history = history
         self.alerts = alerts
+        self.correlation = correlation
         self.recovery_dialog: RecoveryDialog | None = None
         self.on_start = on_start
         self.on_stop = on_stop
@@ -67,6 +70,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.alerts_toggle.connect("clicked", lambda _button: self.show_alerts())
         self.alerts_toggle.set_sensitive(alerts is not None)
         nav.append(self.alerts_toggle)
+        self.correlation_toggle = Gtk.ToggleButton(label="Correlation")
+        self.correlation_toggle.set_group(self.dashboard_toggle)
+        self.correlation_toggle.connect(
+            "clicked", lambda _button: self.show_correlation()
+        )
+        self.correlation_toggle.set_sensitive(correlation is not None)
+        nav.append(self.correlation_toggle)
         header.pack_start(nav)
 
         self.start_button = Gtk.Button(label="Start")
@@ -96,6 +106,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.stack.add_named(history, "history")
         if alerts is not None:
             self.stack.add_named(alerts, "alerts")
+        if correlation is not None:
+            self.stack.add_named(correlation, "correlation")
         self.stack.set_visible_child_name("dashboard")
         content.append(self.stack)
         self.set_child(content)
@@ -145,6 +157,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self.alerts_toggle.set_active(True)
         self.stack.set_visible_child_name("alerts")
         self.alerts.refresh()
+
+    def show_correlation(self) -> None:
+        """Switch to FUP correlation and refresh its cycle and events."""
+        if self.correlation is None:
+            return
+        self.correlation_toggle.set_active(True)
+        self.stack.set_visible_child_name("correlation")
+        self.correlation.refresh()
 
     def present_recovery(self, candidate, on_resume, on_finalize) -> RecoveryDialog:
         """Open the Resume-or-Finalize prompt for an interrupted session."""

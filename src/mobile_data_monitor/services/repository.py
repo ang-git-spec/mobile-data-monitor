@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
@@ -1087,6 +1087,32 @@ class Repository:
         ).fetchone()
         return _baseline_from_row(row) if row else None
 
+    def list_baselines(self, connection_id: int | None = None) -> list[SpeedBaseline]:
+        """Return baselines for one connection or all connections."""
+        if connection_id is None:
+            rows = self.connection.execute(
+                "SELECT * FROM speed_baselines ORDER BY connection_id, direction"
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                "SELECT * FROM speed_baselines WHERE connection_id = ? "
+                "ORDER BY direction",
+                (connection_id,),
+            ).fetchall()
+        return [_baseline_from_row(row) for row in rows]
+
+    def delete_baselines(self, connection_id: int | None = None) -> int:
+        """Delete one connection's baselines (or all) on recalibration."""
+        if connection_id is None:
+            cursor = self.connection.execute("DELETE FROM speed_baselines")
+        else:
+            cursor = self.connection.execute(
+                "DELETE FROM speed_baselines WHERE connection_id = ?",
+                (connection_id,),
+            )
+        self.connection.commit()
+        return cursor.rowcount
+
     # -- speed drop events --------------------------------------------
 
     def insert_speed_drop(self, item: SpeedDropEvent) -> SpeedDropEvent:
@@ -1124,6 +1150,43 @@ class Repository:
             "SELECT * FROM speed_drop_events WHERE id = ?", (event_id,)
         ).fetchone()
         return _drop_from_row(row) if row else None
+
+    def get_active_speed_drop(
+        self, connection_id: int, direction: str
+    ) -> SpeedDropEvent | None:
+        """Return the open suspected drop for a connection and direction."""
+        row = self.connection.execute(
+            """
+            SELECT * FROM speed_drop_events
+            WHERE connection_id = ? AND direction = ? AND ended_at_utc IS NULL
+            ORDER BY started_at_utc DESC, id DESC
+            LIMIT 1
+            """,
+            (connection_id, direction),
+        ).fetchone()
+        return _drop_from_row(row) if row else None
+
+    def mark_speed_drop_notified(
+        self, event_id: int, notified_at_utc: str
+    ) -> bool:
+        """Record a notification once; a restart cannot re-notify the same event."""
+        cursor = self.connection.execute(
+            """
+            UPDATE speed_drop_events SET notified_at_utc = ?
+            WHERE id = ? AND notified_at_utc IS NULL
+            """,
+            (notified_at_utc, event_id),
+        )
+        self.connection.commit()
+        return cursor.rowcount > 0
+
+    def delete_speed_drop(self, event_id: int) -> bool:
+        """Delete one suspected drop event."""
+        cursor = self.connection.execute(
+            "DELETE FROM speed_drop_events WHERE id = ?", (event_id,)
+        )
+        self.connection.commit()
+        return cursor.rowcount > 0
 
     def list_speed_drops(
         self, session_id: int | None = None, connection_id: int | None = None
@@ -1202,6 +1265,73 @@ class Repository:
             "SELECT * FROM usage_cycles WHERE id = 1"
         ).fetchone()
         return _cycle_from_row(row) if row else None
+
+    def ensure_usage_cycle(
+        self, now_utc: str, tz=None
+    ) -> UsageCycle:
+        """Return the cycle, creating the first-of-month default when absent."""
+        cycle = self.get_usage_cycle()
+        if cycle is not None:
+            return cycle
+        today = to_local(now_utc, tz).date()
+        cycle = UsageCycle(
+            start_day=1,
+            anchor_date=today.replace(day=1).isoformat(),
+            updated_at_utc=now_utc,
+        )
+        return self.upsert_usage_cycle(cycle)
+
+    def set_cycle_start_day(
+        self, start_day: int, now_utc: str, tz=None
+    ) -> UsageCycle:
+        """Change the start day and anchor the cycle at the local change date."""
+        if not isinstance(start_day, int) or isinstance(start_day, bool) or not 1 <= start_day <= 31:
+            raise ValueError("start_day must be an integer from 1 to 31")
+        cycle = self.ensure_usage_cycle(now_utc, tz)
+        cycle.start_day = start_day
+        cycle.anchor_date = to_local(now_utc, tz).date().isoformat()
+        cycle.updated_at_utc = now_utc
+        return self.upsert_usage_cycle(cycle)
+
+    def reset_cycle_usage(self, now_utc: str, tz=None) -> UsageCycle:
+        """Override the cumulative counter start without deleting sessions."""
+        cycle = self.ensure_usage_cycle(now_utc, tz)
+        cycle.reset_at_utc = now_utc
+        cycle.updated_at_utc = now_utc
+        return self.upsert_usage_cycle(cycle)
+
+    def usage_bytes_between(self, start_at_utc: str, end_at_utc: str) -> int:
+        """Sum sample deltas over a half-open UTC interval."""
+        row = self.connection.execute(
+            """
+            SELECT COALESCE(SUM(rx_delta_bytes + tx_delta_bytes), 0)
+            FROM usage_samples
+            WHERE sampled_at_utc >= ? AND sampled_at_utc < ?
+            """,
+            (start_at_utc, end_at_utc),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def cycle_start_at_utc(
+        self, cycle: UsageCycle, now_utc: str, tz=None
+    ) -> str:
+        """Return the cumulative-usage start: cycle boundary or later reset."""
+        from ..domain.correlation import cycle_start_utc
+        from ..domain.units import format_utc
+
+        today = to_local(now_utc, tz).date()
+        anchor = date.fromisoformat(cycle.anchor_date)
+        start = cycle_start_utc(cycle.start_day, anchor, today, tz)
+        if cycle.reset_at_utc is not None:
+            reset = parse_utc(cycle.reset_at_utc)
+            if reset > start:
+                start = reset
+        return format_utc(start)
+
+    def cycle_usage_bytes(self, cycle: UsageCycle, now_utc: str, tz=None) -> int:
+        """Return cumulative usage since the cycle start or later reset."""
+        start = self.cycle_start_at_utc(cycle, now_utc, tz)
+        return self.usage_bytes_between(start, now_utc)
 
     # -- alert rules and events ---------------------------------------
 

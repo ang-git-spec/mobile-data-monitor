@@ -12,7 +12,14 @@ gi.require_version("Gdk", "4.0")
 
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from .constants import APP_ID, APP_NAME  # noqa: E402
+from .constants import (  # noqa: E402
+    APP_ID,
+    APP_NAME,
+    DEFAULT_DROP_DURATION_SECONDS,
+    DEFAULT_DROP_THRESHOLD_PERCENT,
+    SETTING_DROP_DURATION_SECONDS,
+    SETTING_DROP_THRESHOLD_PERCENT,
+)
 from .services.alert_service import AlertService  # noqa: E402
 from .services.clock import Clock, SystemClock  # noqa: E402
 from .services.notification_service import NotificationService  # noqa: E402
@@ -32,9 +39,11 @@ from .services.session_service import (  # noqa: E402
 )
 from .services.traffic_source import TrafficSource  # noqa: E402
 from .ui.alerts_view import AlertsView  # noqa: E402
+from .ui.correlation_view import CorrelationView  # noqa: E402
 from .ui.dashboard_view import DashboardView  # noqa: E402
 from .ui.history_view import HistoryView  # noqa: E402
 from .ui.main_window import MainWindow  # noqa: E402
+from .ui.settings_dialog import SettingsDialog  # noqa: E402
 
 
 class MobileDataMonitorApp(Gtk.Application):
@@ -63,6 +72,8 @@ class MobileDataMonitorApp(Gtk.Application):
         self._dashboard: DashboardView | None = None
         self._history: HistoryView | None = None
         self._alerts: AlertsView | None = None
+        self._correlation: CorrelationView | None = None
+        self._settings_dialog: SettingsDialog | None = None
         self._connection = None
         self._timer_id = 0
 
@@ -89,11 +100,17 @@ class MobileDataMonitorApp(Gtk.Application):
         dashboard = DashboardView(
             on_designate=self._on_designate,
             on_refresh=self._on_refresh_connections,
+            on_settings=self._open_settings,
         )
         history = HistoryView(self._repository, self._session_service)
         history.on_changed = self._refresh_after_history_change
         alerts = AlertsView(
             self._repository, self._alert_service, on_changed=self._refresh_alerts
+        )
+        correlation = CorrelationView(
+            self._repository,
+            self._session_service,
+            now_provider=self._clock.wall_time,
         )
         window = MainWindow(
             self,
@@ -104,10 +121,12 @@ class MobileDataMonitorApp(Gtk.Application):
             history=history,
             on_focus=self._on_window_focus,
             alerts=alerts,
+            correlation=correlation,
         )
         self._dashboard = dashboard
         self._history = history
         self._alerts = alerts
+        self._correlation = correlation
         self._window = window
 
         try:
@@ -164,6 +183,8 @@ class MobileDataMonitorApp(Gtk.Application):
                 notifier=self._notification_service,
                 network_manager=self._network_manager,
             )
+        assert self._session_service is not None
+        self._session_service.add_drop_listener(self._on_drop_event)
         if self._alert_service is None:
             self._alert_service = AlertService(
                 self._repository,
@@ -238,6 +259,84 @@ class MobileDataMonitorApp(Gtk.Application):
     def _refresh_alerts(self) -> None:
         if self._alerts is not None:
             self._alerts.refresh()
+
+    def _on_drop_event(self, _event) -> None:
+        """Refresh correlation and alerts when a suspected drop is recorded."""
+        if self._correlation is not None:
+            self._correlation.refresh()
+        self._refresh_alerts()
+
+    # -- settings ------------------------------------------------------
+
+    def _open_settings(self) -> SettingsDialog | None:
+        """Open detection, baseline, and usage-cycle controls."""
+        if self._repository is None or self._window is None:
+            return None
+        percent = self._int_setting(
+            SETTING_DROP_THRESHOLD_PERCENT, DEFAULT_DROP_THRESHOLD_PERCENT
+        )
+        duration = self._int_setting(
+            SETTING_DROP_DURATION_SECONDS, DEFAULT_DROP_DURATION_SECONDS
+        )
+        cycle = self._repository.get_usage_cycle()
+        dialog = SettingsDialog(
+            self._window,
+            threshold_percent=percent,
+            duration_seconds=duration,
+            start_day=cycle.start_day if cycle is not None else 1,
+            on_save=self._save_detection_settings,
+            on_recalibrate=self._recalibrate_baseline,
+            on_reset_cycle=self._reset_cycle_usage,
+        )
+        self._settings_dialog = dialog
+        dialog.present()
+        return dialog
+
+    def _int_setting(self, key: str, default: int) -> int:
+        assert self._repository is not None
+        value = self._repository.get_setting_value(key)
+        try:
+            return int(value) if value is not None else default
+        except (TypeError, ValueError):
+            return default
+
+    def _save_detection_settings(
+        self, threshold_percent: int, duration_seconds: int, start_day: int
+    ) -> None:
+        if self._repository is None:
+            return
+        now = self._clock.now_utc_iso()
+        self._repository.set_setting(
+            SETTING_DROP_THRESHOLD_PERCENT, str(threshold_percent), now
+        )
+        self._repository.set_setting(
+            SETTING_DROP_DURATION_SECONDS, str(duration_seconds), now
+        )
+        if self._session_service is not None:
+            self._session_service.configure_drop_detection(
+                threshold_percent, duration_seconds
+            )
+            cycle = self._repository.get_usage_cycle()
+            if cycle is None or cycle.start_day != start_day:
+                self._session_service.set_cycle_start_day(start_day)
+        if self._correlation is not None:
+            self._correlation.refresh()
+
+    def _recalibrate_baseline(self) -> None:
+        if self._session_service is None:
+            return
+        try:
+            self._session_service.recalibrate_baseline()
+        except SessionServiceError as exc:
+            if self._window is not None:
+                self._window.set_error(str(exc))
+
+    def _reset_cycle_usage(self) -> None:
+        if self._session_service is None:
+            return
+        self._session_service.reset_cycle_usage()
+        if self._correlation is not None:
+            self._correlation.refresh()
 
     def _refresh_connections(self) -> None:
         if self._window is None:

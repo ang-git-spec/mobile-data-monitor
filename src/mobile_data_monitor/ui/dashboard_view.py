@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 
 from gi.repository import Gtk  # noqa: E402
 
+from ..domain.baseline import DEFAULT_MIN_OBSERVATION_SECONDS  # noqa: E402
 from ..domain.units import format_duration, format_gb, format_mbps  # noqa: E402
 from ..services.network_manager import ConnectionInfo  # noqa: E402
 from ..services.session_service import LiveSnapshot  # noqa: E402
@@ -28,6 +29,7 @@ class DashboardView(Gtk.Box):
         self,
         on_designate=None,
         on_refresh=None,
+        on_settings=None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.add_css_class("dashboard")
@@ -60,6 +62,32 @@ class DashboardView(Gtk.Box):
             on_designate=on_designate, on_refresh=on_refresh
         )
         self.append(self.connection_selector)
+
+        detection_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.baseline_label = Gtk.Label(label="")
+        self.baseline_label.set_xalign(0)
+        self.baseline_label.set_hexpand(True)
+        self.baseline_label.set_wrap(True)
+        self.baseline_label.add_css_class("connection-label")
+        detection_box.append(self.baseline_label)
+        self.link_quality_label = Gtk.Label(label="Link quality: unavailable")
+        self.link_quality_label.set_xalign(0)
+        self.link_quality_label.add_css_class("scope-label")
+        detection_box.append(self.link_quality_label)
+        self.settings_button = Gtk.Button(label="Detection settings")
+        self.settings_button.connect(
+            "clicked", lambda _button: on_settings() if on_settings else None
+        )
+        self.settings_button.set_sensitive(on_settings is not None)
+        detection_box.append(self.settings_button)
+        self.append(detection_box)
+
+        self.suspected_label = Gtk.Label(label="")
+        self.suspected_label.set_xalign(0)
+        self.suspected_label.set_wrap(True)
+        self.suspected_label.add_css_class("warning-label")
+        self.suspected_label.set_visible(False)
+        self.append(self.suspected_label)
 
         self.route_warning_label = Gtk.Label(label="")
         self.route_warning_label.set_xalign(0)
@@ -197,6 +225,8 @@ class DashboardView(Gtk.Box):
         if snapshot.state in {"monitoring", "paused", "stopped"}:
             self.empty_label.set_visible(False)
 
+        self._update_detection_status(snapshot)
+
         if snapshot.last_error == "disk_write_failed":
             self.set_error(
                 "Could not save session data. Measurement continues, but check free "
@@ -215,6 +245,39 @@ class DashboardView(Gtk.Box):
             )
         else:
             self.clear_error()
+
+    def _update_detection_status(self, snapshot: LiveSnapshot) -> None:
+        """Render baseline evidence, suspected-drop state, and signal context."""
+        if snapshot.baseline_down_mbps is None:
+            self.baseline_label.set_text(
+                "Baseline: warming up · "
+                f"{snapshot.baseline_observation_seconds}s of "
+                f"{DEFAULT_MIN_OBSERVATION_SECONDS}s observed · "
+                f"{snapshot.baseline_sample_count} sample(s)"
+            )
+        else:
+            up = (
+                format_mbps(snapshot.baseline_up_mbps)
+                if snapshot.baseline_up_mbps is not None
+                else "not established"
+            )
+            self.baseline_label.set_text(
+                f"Baseline: {format_mbps(snapshot.baseline_down_mbps)} down · "
+                f"{up} up · {snapshot.baseline_sample_count} samples"
+            )
+        self.link_quality_label.set_text(
+            "Link quality: unavailable"
+            if snapshot.link_quality is None
+            else f"Link quality: {snapshot.link_quality} / 100"
+        )
+        if snapshot.suspected_drop:
+            self.suspected_label.set_text(
+                "Suspected speed drop in progress. This is suspected throttling "
+                "evidence, not a confirmed FUP event."
+            )
+            self.suspected_label.set_visible(True)
+        else:
+            self.suspected_label.set_visible(False)
 
 
 __all__ = ["DashboardView"]
