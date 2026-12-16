@@ -131,6 +131,33 @@ class SessionService:
         self._last_eval_up_mbps = 0.0
         self._last_error: str | None = None
         self._last_snapshot = LiveSnapshot()
+        self._change_listeners: list[object] = []
+
+    # -- change listeners ----------------------------------------------
+
+    def add_change_listener(self, listener) -> None:
+        """Register a callback invoked after stop, recovery, or deletion changes history."""
+        if listener not in self._change_listeners:
+            self._change_listeners.append(listener)
+
+    def remove_change_listener(self, listener) -> None:
+        """Unregister a previously added change listener."""
+        if listener in self._change_listeners:
+            self._change_listeners.remove(listener)
+
+    def notify_statistics_changed(self) -> None:
+        """Notify listeners that saved statistics may have changed.
+
+        Recovery orchestration and other session mutations call this after committing an
+        update so the history view refreshes without an application restart.
+        """
+        for listener in list(self._change_listeners):
+            try:
+                listener()
+            except Exception:  # pragma: no cover - defensive UI boundary
+                self.logger.warning(
+                    "change_listener_failed", "history change listener failed"
+                )
 
     # -- public state --------------------------------------------------
 
@@ -436,6 +463,7 @@ class SessionService:
         self._connection_blocked = False
         self._pending_connection_change = None
         self._needs_rebase = False
+        self.notify_statistics_changed()
         return snapshot
 
     def delete_session(self, session_id: int, confirmed: bool = False) -> bool:
@@ -453,7 +481,10 @@ class SessionService:
             raise SessionAlreadyActive(
                 "stop the active session before deleting it"
             )
-        return self.repository.delete_session(session_id)
+        deleted = self.repository.delete_session(session_id)
+        if deleted:
+            self.notify_statistics_changed()
+        return deleted
 
     # -- internals -----------------------------------------------------
 

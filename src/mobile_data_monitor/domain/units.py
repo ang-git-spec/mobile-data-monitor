@@ -6,7 +6,10 @@ specification, matching the units carriers and operating systems display.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import os
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DECIMAL_GB_BYTES = 1_000_000_000
 BITS_PER_BYTE = 8
@@ -103,6 +106,120 @@ def format_local_timestamp(
     return text
 
 
+def format_local_iso(value: str | datetime, tz: tzinfo | None = None) -> str:
+    """Format a UTC timestamp as local ISO 8601 with a UTC offset."""
+    return to_local(value, tz).isoformat(timespec="seconds")
+
+
+def local_timezone() -> tzinfo:
+    """Return the best available representation of the user's local time zone.
+
+    ``datetime.now().astimezone().tzinfo`` is often a fixed offset, which would lose
+    daylight-saving transitions. Prefer an IANA ``ZoneInfo`` resolved from the ``TZ``
+    environment variable or the system time-zone files, then fall back to the fixed offset.
+    """
+    candidates: list[str] = []
+    environment = os.environ.get("TZ")
+    if environment:
+        candidates.append(environment.lstrip(":"))
+
+    for path in (Path("/etc/timezone"),):
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text:
+            candidates.append(text)
+
+    try:
+        target = Path("/etc/localtime").resolve()
+        marker = "zoneinfo/"
+        resolved = str(target)
+        if marker in resolved:
+            candidates.append(resolved.split(marker, 1)[1])
+    except OSError:
+        pass
+
+    for name in candidates:
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+    return datetime.now().astimezone().tzinfo or timezone.utc
+
+
+def resolve_timezone(value: str | tzinfo | None = None) -> tzinfo:
+    """Resolve a time-zone name, ``tzinfo`` instance, or ``None`` to a usable zone."""
+    if value is None:
+        return local_timezone()
+    if isinstance(value, str):
+        try:
+            return ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown time zone: {value!r}") from exc
+    return value
+
+
+def local_day_bounds(day: date, tz: tzinfo | None = None) -> tuple[datetime, datetime]:
+    """Return the UTC half-open interval ``[start, end)`` for one local calendar day."""
+    zone = resolve_timezone(tz)
+    start_local = datetime.combine(day, time.min, tzinfo=zone)
+    end_local = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone)
+    return (
+        start_local.astimezone(timezone.utc),
+        end_local.astimezone(timezone.utc),
+    )
+
+
+def local_week_bounds(day: date, tz: tzinfo | None = None) -> tuple[datetime, datetime]:
+    """Return the UTC half-open interval for the ISO week containing ``day`` (Monday)."""
+    monday = day - timedelta(days=day.isoweekday() - 1)
+    zone = resolve_timezone(tz)
+    start_local = datetime.combine(monday, time.min, tzinfo=zone)
+    end_local = datetime.combine(monday + timedelta(days=7), time.min, tzinfo=zone)
+    return (
+        start_local.astimezone(timezone.utc),
+        end_local.astimezone(timezone.utc),
+    )
+
+
+def _first_of_next_month(day: date) -> date:
+    if day.month == 12:
+        return date(day.year + 1, 1, 1)
+    return date(day.year, day.month + 1, 1)
+
+
+def _first_of_previous_month(day: date) -> date:
+    if day.month == 1:
+        return date(day.year - 1, 12, 1)
+    return date(day.year, day.month - 1, 1)
+
+
+def local_month_bounds(day: date, tz: tzinfo | None = None) -> tuple[datetime, datetime]:
+    """Return the UTC half-open interval for the local calendar month containing ``day``."""
+    zone = resolve_timezone(tz)
+    first = day.replace(day=1)
+    start_local = datetime.combine(first, time.min, tzinfo=zone)
+    end_local = datetime.combine(_first_of_next_month(first), time.min, tzinfo=zone)
+    return (
+        start_local.astimezone(timezone.utc),
+        end_local.astimezone(timezone.utc),
+    )
+
+
+def period_bounds(
+    kind: str, day: date, tz: tzinfo | None = None
+) -> tuple[datetime, datetime]:
+    """Return UTC boundaries for a ``day``, ``week``, or ``month`` period."""
+    if kind == "day":
+        return local_day_bounds(day, tz)
+    if kind == "week":
+        return local_week_bounds(day, tz)
+    if kind == "month":
+        return local_month_bounds(day, tz)
+    raise ValueError(f"kind must be 'day', 'week', or 'month', got {kind!r}")
+
+
 __all__ = [
     "DECIMAL_GB_BYTES",
     "BITS_PER_BYTE",
@@ -118,4 +235,11 @@ __all__ = [
     "format_utc",
     "to_local",
     "format_local_timestamp",
+    "format_local_iso",
+    "local_timezone",
+    "resolve_timezone",
+    "local_day_bounds",
+    "local_week_bounds",
+    "local_month_bounds",
+    "period_bounds",
 ]

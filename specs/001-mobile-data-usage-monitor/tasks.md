@@ -161,17 +161,17 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ### Tests for User Story 4 (REQUIRED)
 
-- [ ] T066 [P] [US4] Write integration tests for day/week/month aggregation, Monday week start, local time zone, midnight attribution, and empty periods in `tests/integration/test_statistics.py`.
-- [ ] T067 [P] [US4] Write integration tests for period navigation and statistics refresh after stop, recover, and delete in `tests/integration/test_statistics_refresh.py`.
+- [X] T066 [P] [US4] Write integration tests for day/week/month aggregation, Monday week start, local time zone, midnight attribution, and empty periods in `tests/integration/test_statistics.py`.
+- [X] T067 [P] [US4] Write integration tests for period navigation and statistics refresh after stop, recover, and delete in `tests/integration/test_statistics_refresh.py`.
 
 ### Implementation for User Story 4
 
-- [ ] T068 [P] [US4] Implement SQL day/month aggregation and Python ISO-week grouping in `src/mobile_data_monitor/services/repository.py`.
-- [ ] T069 [US4] Implement the period filter model and previous/next range helpers in `src/mobile_data_monitor/domain/periods.py`.
-- [ ] T070 [US4] Implement statistics summary cards and day/week/month controls in `src/mobile_data_monitor/ui/history_view.py`.
-- [ ] T071 [US4] Implement zero-usage and empty-period rendering in `src/mobile_data_monitor/ui/history_view.py`.
-- [ ] T072 [US4] Integrate statistics refresh events from session stop, recovery, and deletion in `src/mobile_data_monitor/services/session_service.py` and `src/mobile_data_monitor/ui/history_view.py`.
-- [ ] T073 [US4] Add timezone and boundary conversion helpers using `zoneinfo` in `src/mobile_data_monitor/domain/units.py` and use them in period queries.
+- [X] T068 [P] [US4] Implement SQL day/month aggregation and Python ISO-week grouping in `src/mobile_data_monitor/services/repository.py`.
+- [X] T069 [US4] Implement the period filter model and previous/next range helpers in `src/mobile_data_monitor/domain/periods.py`.
+- [X] T070 [US4] Implement statistics summary cards and day/week/month controls in `src/mobile_data_monitor/ui/history_view.py`.
+- [X] T071 [US4] Implement zero-usage and empty-period rendering in `src/mobile_data_monitor/ui/history_view.py`.
+- [X] T072 [US4] Integrate statistics refresh events from session stop, recovery, and deletion in `src/mobile_data_monitor/services/session_service.py` and `src/mobile_data_monitor/ui/history_view.py`.
+- [X] T073 [US4] Add timezone and boundary conversion helpers using `zoneinfo` in `src/mobile_data_monitor/domain/units.py` and use them in period queries.
 
 **Checkpoint**: Period statistics are correct at boundaries and refresh without an app restart.
 
@@ -185,17 +185,17 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ### Tests for User Story 5 (REQUIRED)
 
-- [ ] T074 [P] [US5] Write unit tests for CSV headers, unit labels, UTF-8 BOM, delimiter, decimal GB conversion, and duration formatting in `tests/unit/test_csv_export.py`.
-- [ ] T075 [P] [US5] Write integration tests for filtered versus full export in `tests/integration/test_export_service.py`: filtered rows use period-attributed values, a session crossing midnight yields in-period values that sum to the period total, duration excludes recovery gaps but retains connection/suspend time, drop events are counted by in-period start time, full-history rows use whole-session values, `scope`/`period_key` are correct, `active`/`interrupted`/`completed`/`recovered` states all export with correct status, open sessions have an empty end timestamp, plus overwrite confirmation, atomic replacement, simulated write-failure cleanup, and no database mutation.
+- [X] T074 [P] [US5] Write unit tests for CSV headers, unit labels, UTF-8 BOM, delimiter, decimal GB conversion, and duration formatting in `tests/unit/test_csv_export.py`.
+- [X] T075 [P] [US5] Write integration tests for filtered versus full export in `tests/integration/test_export_service.py`: filtered rows use period-attributed values, a session crossing midnight yields in-period values that sum to the period total, duration excludes recovery gaps but retains connection/suspend time, drop events are counted by in-period start time, full-history rows use whole-session values, `scope`/`period_key` are correct, `active`/`interrupted`/`completed`/`recovered` states all export with correct status, open sessions have an empty end timestamp, plus overwrite confirmation, atomic replacement, simulated write-failure cleanup, and no database mutation.
 
 ### Implementation for User Story 5
 
-- [ ] T076 [P] [US5] Implement `src/mobile_data_monitor/services/export_service.py` per `contracts/csv-export.md`: `utf-8-sig`, streaming rows, temporary file, flush/fsync, `os.replace`, and failure cleanup.
-- [ ] T077 [US5] Implement export row selection and value mapping in `src/mobile_data_monitor/services/export_service.py` and `src/mobile_data_monitor/services/repository.py` per `contracts/csv-export.md`: filtered exports select sessions with at least one in-period sample and emit period-attributed values derived from `usage_samples`, with `scope=period` and a `period_key`; duration is the session duration intersected with the period excluding recovery gaps; drop events are counted by `started_at_utc` inside the period; full-history exports emit whole-session values with `scope=session` and an empty `period_key`; all four session states are exported; open sessions emit an empty ended timestamp.
-- [ ] T078 [US5] Implement the native GTK file chooser, overwrite confirmation, and success/error reporting in `src/mobile_data_monitor/ui/history_view.py`.
-- [ ] T079 [US5] Add large-history progress reporting and cancellation-safe cleanup in `src/mobile_data_monitor/services/export_service.py` and `src/mobile_data_monitor/ui/history_view.py`.
-- [ ] T080 [US5] Add a 12-month export performance test under 5 seconds in `tests/integration/test_export_performance.py`.
-- [ ] T081 [US5] Document CSV modes, the `scope`/`period_key` semantics, column meanings, units, and all session states in `docs/csv-export.md`; T121 links to it rather than duplicating the schema.
+- [X] T076 [P] [US5] Implement `src/mobile_data_monitor/services/export_service.py` per `contracts/csv-export.md`: `utf-8-sig`, streaming rows, temporary file, flush/fsync, `os.replace`, and failure cleanup.
+- [X] T077 [US5] Implement export row selection and value mapping in `src/mobile_data_monitor/services/export_service.py` and `src/mobile_data_monitor/services/repository.py` per `contracts/csv-export.md`: filtered exports select sessions with at least one in-period sample and emit period-attributed values derived from `usage_samples`, with `scope=period` and a `period_key`; duration is the session duration intersected with the period excluding recovery gaps; drop events are counted by `started_at_utc` inside the period; full-history exports emit whole-session values with `scope=session` and an empty `period_key`; all four session states are exported; open sessions emit an empty ended timestamp.
+- [X] T078 [US5] Implement the native GTK file chooser, overwrite confirmation, and success/error reporting in `src/mobile_data_monitor/ui/history_view.py`.
+- [X] T079 [US5] Add large-history progress reporting and cancellation-safe cleanup in `src/mobile_data_monitor/services/export_service.py` and `src/mobile_data_monitor/ui/history_view.py`.
+- [X] T080 [US5] Add a 12-month export performance test under 5 seconds in `tests/integration/test_export_performance.py`.
+- [X] T081 [US5] Document CSV modes, the `scope`/`period_key` semantics, column meanings, units, and all session states in `docs/csv-export.md`; T121 links to it rather than duplicating the schema.
 
 **Checkpoint**: CSV export is complete, atomic, offline, and verified.
 

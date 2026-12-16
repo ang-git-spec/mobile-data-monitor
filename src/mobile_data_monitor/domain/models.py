@@ -190,6 +190,7 @@ class SessionSummary:
     state: str
     gap_count: int = 0
     drop_count: int = 0
+    recovery_gap_seconds: int = 0
 
     @property
     def total_bytes(self) -> int:
@@ -216,6 +217,62 @@ class SessionSummary:
         if self.gap_count:
             return f"Interrupted during measurement ({self.gap_count} gap(s))"
         return "Continuous"
+
+
+@dataclass(frozen=True)
+class PeriodSessionRow:
+    """One session's values attributed to a selected local period."""
+
+    session_id: int
+    connection_id: int
+    connection_name: str
+    connection_device_type: str
+    started_at_utc: str
+    ended_at_utc: str | None
+    state: str
+    rx_bytes: int
+    tx_bytes: int
+    duration_seconds: int
+    recovery_gap_seconds: int = 0
+    drop_count: int = 0
+
+    @property
+    def total_bytes(self) -> int:
+        """Return downloaded plus uploaded bytes inside the period."""
+        return self.rx_bytes + self.tx_bytes
+
+    @property
+    def is_open(self) -> bool:
+        """Return True while the session is active or interrupted."""
+        return self.state in OPEN_SESSION_STATES
+
+
+@dataclass(frozen=True)
+class PeriodStatistics:
+    """Aggregated statistics for one local day, ISO week, or month."""
+
+    period_key: str
+    kind: str
+    label: str
+    start_at_utc: str
+    end_at_utc: str
+    rx_bytes: int = 0
+    tx_bytes: int = 0
+    session_count: int = 0
+    duration_seconds: int = 0
+    recovery_gap_seconds: int = 0
+    drop_count: int = 0
+    rows: tuple[PeriodSessionRow, ...] = ()
+
+    @property
+    def total_bytes(self) -> int:
+        """Return downloaded plus uploaded bytes inside the period."""
+        return self.rx_bytes + self.tx_bytes
+
+    @property
+    def is_empty(self) -> bool:
+        """Return True when no session contributed a sample to the period."""
+        return self.session_count == 0
 
 
 @dataclass(frozen=True)
@@ -467,6 +524,8 @@ __all__ = [
     "Connection",
     "Session",
     "SessionSummary",
+    "PeriodSessionRow",
+    "PeriodStatistics",
     "SessionDetail",
     "SessionGap",
     "SessionCheckpoint",

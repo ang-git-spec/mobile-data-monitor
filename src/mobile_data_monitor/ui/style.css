@@ -92,6 +92,33 @@ headerbar {
   border-radius: 10px;
 }
 
+.statistics-panel {
+  background-color: #171c22;
+  border: 1px solid #262c33;
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.period-label {
+  font-size: 15px;
+  font-weight: 700;
+  color: #eef3f8;
+}
+
+.stats-card {
+  padding: 12px;
+  min-width: 140px;
+}
+
+.stats-value {
+  font-size: 21px;
+}
+
+.status-label {
+  color: #9fb0bf;
+  font-size: 12px;
+}
+
 .connection-selector {
   background-color: #1a1f25;
   border: 1px solid #2a3139;

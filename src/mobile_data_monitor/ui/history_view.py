@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone as datetime_timezone
+from pathlib import Path
 from typing import Callable
 
 import gi
@@ -9,10 +11,23 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gio", "2.0")
 
-from gi.repository import Gio, GObject, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, GObject, Gtk  # noqa: E402
 
-from ..domain.models import SessionDetail, SessionSummary  # noqa: E402
-from ..domain.units import format_duration, format_gb, format_local_timestamp  # noqa: E402
+from ..domain.models import PeriodStatistics, SessionDetail, SessionSummary  # noqa: E402
+from ..domain.periods import (  # noqa: E402
+    PERIOD_KIND_LABELS,
+    PERIOD_KINDS,
+    Period,
+    current_period,
+)
+from ..domain.units import (  # noqa: E402
+    format_duration,
+    format_gb,
+    format_local_timestamp,
+    format_utc,
+    resolve_timezone,
+)
+from ..services.export_service import ExportCancelled, ExportService  # noqa: E402
 
 PAGE_SIZE = 50
 
@@ -104,13 +119,34 @@ class PagedSessionModel(GObject.Object, Gio.ListModel):
 class HistoryView(Gtk.Box):
     """Reverse-chronological history list and a detail panel for one session."""
 
-    def __init__(self, repository, session_service=None) -> None:
+    def __init__(
+        self,
+        repository,
+        session_service=None,
+        *,
+        timezone=None,
+        now_provider: Callable[[], datetime | str] | None = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.add_css_class("history-view")
         self.repository = repository
         self.session_service = session_service
         self.current_detail: SessionDetail | None = None
+        self.current_stats: PeriodStatistics | None = None
         self.on_changed: Callable[[], None] | None = None
+        self._tz = resolve_timezone(timezone)
+        self._now_provider = now_provider or (
+            lambda: datetime.now(datetime_timezone.utc)
+        )
+        self._syncing_period_controls = False
+        self._export_chooser = None
+        self.export_service = ExportService(repository, tz=self._tz)
+        self.current_period = current_period(
+            "day", self._tz, now=self._now_utc()
+        )
+
+        self.statistics_box = self._build_statistics_panel()
+        self.append(self.statistics_box)
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.count_label = Gtk.Label(label="0 saved sessions")
@@ -177,8 +213,112 @@ class HistoryView(Gtk.Box):
 
         self._refresh_meta()
         self.clear_detail()
+        self.refresh_statistics()
+        if self.session_service is not None and hasattr(
+            self.session_service, "add_change_listener"
+        ):
+            self.session_service.add_change_listener(self._on_service_changed)
 
     # -- construction --------------------------------------------------
+
+    def _build_statistics_panel(self) -> Gtk.Box:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.add_css_class("statistics-panel")
+
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        kind_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        kind_box.add_css_class("linked")
+        self.kind_buttons: dict[str, Gtk.ToggleButton] = {}
+        for index, kind in enumerate(PERIOD_KINDS):
+            button = Gtk.ToggleButton(label=PERIOD_KIND_LABELS[kind])
+            if index == 0:
+                button.set_active(True)
+            else:
+                button.set_group(self.kind_buttons[PERIOD_KINDS[0]])
+            button.connect("toggled", self._kind_toggled, kind)
+            self.kind_buttons[kind] = button
+            kind_box.append(button)
+        controls.append(kind_box)
+
+        self.previous_button = Gtk.Button(label="Previous")
+        self.previous_button.connect("clicked", lambda _button: self.previous_period())
+        controls.append(self.previous_button)
+
+        self.period_label = Gtk.Label(label=self.current_period.label)
+        self.period_label.set_xalign(0.5)
+        self.period_label.set_hexpand(True)
+        self.period_label.add_css_class("period-label")
+        controls.append(self.period_label)
+
+        self.next_button = Gtk.Button(label="Next")
+        self.next_button.connect("clicked", lambda _button: self.next_period())
+        controls.append(self.next_button)
+
+        self.today_button = Gtk.Button(label="Today")
+        self.today_button.connect("clicked", lambda _button: self.today_period())
+        controls.append(self.today_button)
+        box.append(controls)
+
+        cards = Gtk.Grid(column_spacing=12, row_spacing=12)
+        self.stats_values: dict[str, Gtk.Label] = {}
+        card_specs = (
+            ("downloaded", "Downloaded", 0, 0),
+            ("uploaded", "Uploaded", 1, 0),
+            ("total", "Total usage", 2, 0),
+            ("sessions", "Sessions", 0, 1),
+            ("duration", "Monitored time", 1, 1),
+            ("drops", "Suspected drops", 2, 1),
+        )
+        for key, title, column, row in card_specs:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            card.add_css_class("metric-card")
+            card.add_css_class("stats-card")
+            card.set_hexpand(True)
+            heading = Gtk.Label(label=title)
+            heading.set_xalign(0)
+            heading.add_css_class("metric-title")
+            value = Gtk.Label(label="0.000 GB")
+            value.set_xalign(0)
+            value.add_css_class("metric-value")
+            value.add_css_class("stats-value")
+            card.append(heading)
+            card.append(value)
+            self.stats_values[key] = value
+            cards.attach(card, column, row, 1, 1)
+        box.append(cards)
+
+        self.stats_empty_label = Gtk.Label(label="")
+        self.stats_empty_label.set_xalign(0)
+        self.stats_empty_label.set_wrap(True)
+        self.stats_empty_label.add_css_class("empty-label")
+        self.stats_empty_label.set_visible(False)
+        box.append(self.stats_empty_label)
+
+        export_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.export_period_button = Gtk.Button(
+            label="Export period CSV"
+        )
+        self.export_period_button.connect(
+            "clicked", lambda _button: self._choose_export_destination(
+                self.current_period
+            )
+        )
+        export_row.append(self.export_period_button)
+        self.export_history_button = Gtk.Button(
+            label="Export full history CSV"
+        )
+        self.export_history_button.connect(
+            "clicked", lambda _button: self._choose_export_destination(None)
+        )
+        export_row.append(self.export_history_button)
+        self.export_status = Gtk.Label(label="")
+        self.export_status.set_xalign(0)
+        self.export_status.set_hexpand(True)
+        self.export_status.set_wrap(True)
+        self.export_status.add_css_class("status-label")
+        export_row.append(self.export_status)
+        box.append(export_row)
+        return box
 
     @staticmethod
     def _setup_row(_factory, list_item: Gtk.ListItem) -> None:
@@ -284,11 +424,252 @@ class HistoryView(Gtk.Box):
         return item.summary if item is not None else None
 
     def reload(self) -> None:
-        """Reload paging metadata and preserve a clear empty state."""
+        """Reload paging metadata and statistics, preserving a clear empty state."""
         self.model.reload()
         self._refresh_meta()
         self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
         self.clear_detail()
+        self.refresh_statistics()
+
+    # -- period statistics --------------------------------------------
+
+    def _now_utc(self) -> str:
+        value = self._now_provider()
+        if isinstance(value, str):
+            return value
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=datetime_timezone.utc)
+        return format_utc(value)
+
+    def _kind_toggled(self, button: Gtk.ToggleButton, kind: str) -> None:
+        if self._syncing_period_controls or not button.get_active():
+            return
+        if kind == self.current_period.kind:
+            return
+        self.select_kind(kind)
+
+    def _sync_period_controls(self) -> None:
+        self._syncing_period_controls = True
+        try:
+            for kind, button in self.kind_buttons.items():
+                button.set_active(kind == self.current_period.kind)
+            self.period_label.set_text(self.current_period.label)
+        finally:
+            self._syncing_period_controls = False
+
+    def select_kind(self, kind: str) -> Period:
+        """Switch to the current local day, week, or month of ``kind``."""
+        self.set_period(current_period(kind, self._tz, now=self._now_utc()))
+        return self.current_period
+
+    def set_period(self, period: Period) -> None:
+        """Select an explicit period and refresh the statistics cards."""
+        self.current_period = period
+        self._sync_period_controls()
+        self.refresh_statistics()
+
+    def previous_period(self) -> Period:
+        """Move to the immediately preceding period."""
+        self.set_period(self.current_period.previous())
+        return self.current_period
+
+    def next_period(self) -> Period:
+        """Move to the immediately following period."""
+        self.set_period(self.current_period.next())
+        return self.current_period
+
+    def today_period(self) -> Period:
+        """Return to the current local period of the selected kind."""
+        self.set_period(
+            current_period(
+                self.current_period.kind, self._tz, now=self._now_utc()
+            )
+        )
+        return self.current_period
+
+    def refresh_statistics(self) -> PeriodStatistics:
+        """Recompute and render statistics for the selected period."""
+        stats = self.repository.period_statistics(
+            self.current_period, now_utc=self._now_utc()
+        )
+        self.current_stats = stats
+        self.period_label.set_text(stats.label)
+        self.stats_values["downloaded"].set_text(format_gb(stats.rx_bytes))
+        self.stats_values["uploaded"].set_text(format_gb(stats.tx_bytes))
+        self.stats_values["total"].set_text(format_gb(stats.total_bytes))
+        self.stats_values["sessions"].set_text(str(stats.session_count))
+        self.stats_values["duration"].set_text(
+            format_duration(stats.duration_seconds)
+        )
+        self.stats_values["drops"].set_text(str(stats.drop_count))
+        self.stats_empty_label.set_text(
+            "No usage recorded in this period. Totals are zero; choose another "
+            "period or start a measurement."
+        )
+        self.stats_empty_label.set_visible(stats.is_empty)
+        return stats
+
+    def _on_service_changed(self) -> None:
+        self.reload()
+
+    # -- CSV export ----------------------------------------------------
+
+    def _choose_export_destination(self, period: Period | None) -> None:
+        title = (
+            "Export filtered statistics to CSV"
+            if period is not None
+            else "Export full history to CSV"
+        )
+        chooser = Gtk.FileChooserNative.new(
+            title,
+            self.get_root(),
+            Gtk.FileChooserAction.SAVE,
+            "Export",
+            "Cancel",
+        )
+        chooser.set_modal(True)
+        chooser.set_current_name(
+            self.export_service.default_filename(self._now_provider())
+        )
+        chooser.connect("response", self._export_chooser_response, period)
+        self._export_chooser = chooser
+        chooser.show()
+
+    def _export_chooser_response(self, chooser, response: int, period) -> None:
+        self._export_chooser = None
+        accepted = response in (Gtk.ResponseType.ACCEPT, Gtk.ResponseType.OK)
+        path: str | None = None
+        if accepted:
+            file = chooser.get_file()
+            if file is not None:
+                path = file.get_path()
+        chooser.destroy()
+        if not accepted or not path:
+            self.export_status.set_text("Export cancelled.")
+            return
+        target = Path(path)
+        if target.exists():
+            self._open_overwrite_dialog(target, period)
+        else:
+            self._run_export(target, period, overwrite=False)
+
+    def _open_overwrite_dialog(self, target: Path, period: Period | None) -> None:
+        dialog = Gtk.MessageDialog(
+            transient_for=self.get_root(),
+            modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Replace existing file?",
+        )
+        dialog.format_secondary_text(
+            f"{target} already exists. Replacing it will overwrite the previous export."
+        )
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Replace", Gtk.ResponseType.OK)
+        dialog.connect("response", self._overwrite_response, target, period)
+        dialog.present()
+
+    def _overwrite_response(
+        self, dialog: Gtk.MessageDialog, response: int, target: Path, period
+    ) -> None:
+        dialog.destroy()
+        if response == Gtk.ResponseType.OK:
+            self._run_export(target, period, overwrite=True)
+        else:
+            self.export_status.set_text(
+                f"Export cancelled: {target} was not overwritten."
+            )
+
+    def export_to_path(
+        self,
+        path: str | Path,
+        *,
+        period: Period | None = None,
+        overwrite: bool = False,
+        confirm_overwrite: Callable[[Path], bool] | None = None,
+    ):
+        """Export to an explicit path; used by the chooser and deterministic tests."""
+        target = Path(path)
+        if target.exists() and not overwrite:
+            confirmed = (
+                confirm_overwrite(target) if confirm_overwrite is not None else False
+            )
+            if not confirmed:
+                self.export_status.set_text(
+                    f"Export cancelled: {target} already exists."
+                )
+                return None
+            overwrite = True
+        return self._run_export(target, period, overwrite=overwrite)
+
+    def _run_export(self, target: Path, period: Period | None, *, overwrite: bool):
+        cancelled = {"value": False}
+        dialog = None
+        cancel_button = None
+        if self.get_root() is not None:
+            dialog, cancel_button = self._build_progress_dialog(target)
+            cancel_button.connect(
+                "clicked",
+                lambda _button: cancelled.__setitem__("value", True),
+            )
+
+        def cancel_requested() -> bool:
+            return cancelled["value"]
+
+        def on_progress(count: int) -> bool:
+            self.export_status.set_text(
+                f"Exporting {count} session(s) to {target}…"
+            )
+            if dialog is not None:
+                context = GLib.MainContext.default()
+                while context.pending():
+                    context.iteration(False)
+            return not cancelled["value"]
+
+        try:
+            result = self.export_service.export(
+                target,
+                period=period,
+                overwrite=overwrite,
+                progress=on_progress,
+                cancel=cancel_requested,
+            )
+        except ExportCancelled:
+            self.export_status.set_text(f"Export cancelled: {target}")
+            return None
+        except Exception as exc:
+            self.export_status.set_text(f"Export failed: {target}: {exc}")
+            return None
+        finally:
+            if dialog is not None:
+                dialog.destroy()
+        self.export_status.set_text(
+            f"Exported {result.row_count} session(s) to {target}"
+        )
+        return result
+
+    def _build_progress_dialog(self, target: Path):
+        window = Gtk.Window(title="Exporting CSV", transient_for=self.get_root())
+        window.set_modal(True)
+        window.set_default_size(420, -1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(18)
+        box.set_margin_bottom(18)
+        box.set_margin_start(18)
+        box.set_margin_end(18)
+        label = Gtk.Label(label=f"Exporting sessions to {target}")
+        label.set_xalign(0)
+        label.set_wrap(True)
+        box.append(label)
+        progress_bar = Gtk.ProgressBar()
+        progress_bar.pulse()
+        box.append(progress_bar)
+        cancel_button = Gtk.Button(label="Cancel export")
+        cancel_button.set_halign(Gtk.Align.END)
+        box.append(cancel_button)
+        window.set_child(box)
+        window.present()
+        return window, cancel_button
 
     def show_session(self, session_id: int) -> SessionDetail | None:
         """Load and render one session detail without materializing other rows."""

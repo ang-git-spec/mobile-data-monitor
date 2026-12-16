@@ -23,6 +23,8 @@ from ..domain.models import (
     AlertRule,
     AppSetting,
     Connection,
+    PeriodSessionRow,
+    PeriodStatistics,
     Session,
     SessionCheckpoint,
     SessionDetail,
@@ -33,6 +35,8 @@ from ..domain.models import (
     UsageCycle,
     UsageSample,
 )
+from ..domain.periods import Period
+from ..domain.units import parse_utc, to_local
 from .migrations import run_migrations
 
 
@@ -43,6 +47,12 @@ def utc_now_iso() -> str:
         .isoformat(timespec="seconds")
         .replace("+00:00", "Z")
     )
+
+
+def _chunked(values: Sequence[int], size: int):
+    """Yield bounded slices so SQL ``IN`` clauses stay below SQLite's variable limit."""
+    for index in range(0, len(values), size):
+        yield list(values[index : index + size])
 
 
 IDENTITY_CONFIRMED_PREFIX = "identity_confirmed:"
@@ -579,6 +589,7 @@ class Repository:
             SELECT
                 s.id, s.connection_id, s.started_at_utc, s.ended_at_utc,
                 s.duration_seconds, s.rx_bytes, s.tx_bytes, s.state,
+                s.recovery_gap_seconds,
                 c.display_name AS connection_name,
                 c.device_type AS connection_device_type,
                 (SELECT COUNT(*) FROM session_gaps g
@@ -593,6 +604,20 @@ class Repository:
             (limit, offset),
         ).fetchall()
         return [_summary_from_row(row) for row in rows]
+
+    def iter_session_summaries(self, page_size: int = 200):
+        """Yield every saved session summary in bounded reverse-chronological pages."""
+        if page_size <= 0:
+            raise ValueError("page_size must be positive")
+        offset = 0
+        while True:
+            page = self.list_session_summaries(limit=page_size, offset=offset)
+            if not page:
+                return
+            yield from page
+            if len(page) < page_size:
+                return
+            offset += len(page)
 
     def get_session_detail(self, session_id: int) -> SessionDetail | None:
         """Return a saved session with its connection, gaps, and drop events."""
@@ -704,6 +729,214 @@ class Repository:
             "SELECT COUNT(*) FROM usage_samples WHERE session_id = ?", (session_id,)
         ).fetchone()
         return int(row[0]) if row else 0
+
+    # -- statistics ----------------------------------------------------
+
+    def list_period_session_rows(
+        self, period: Period, now_utc: str | None = None
+    ) -> list[PeriodSessionRow]:
+        """Return period-attributed rows for sessions with an in-period sample.
+
+        Usage values come from ``usage_samples`` deltas whose timestamps fall inside the
+        period. Duration is the session interval intersected with the period, excluding
+        only recovery-gap overlap; connection/suspend gaps remain counted. Suspected drops
+        are counted by ``started_at_utc`` inside the period.
+        """
+        start_iso = period.start_utc_iso
+        end_iso = period.end_utc_iso
+        current_iso = now_utc or utc_now_iso()
+        rows = self.connection.execute(
+            """
+            SELECT
+                s.id AS session_id,
+                s.connection_id,
+                c.display_name AS connection_name,
+                c.device_type AS connection_device_type,
+                s.started_at_utc,
+                s.ended_at_utc,
+                s.state,
+                SUM(us.rx_delta_bytes) AS rx_bytes,
+                SUM(us.tx_delta_bytes) AS tx_bytes
+            FROM sessions s
+            JOIN connections c ON c.id = s.connection_id
+            JOIN usage_samples us ON us.session_id = s.id
+            WHERE us.sampled_at_utc >= ? AND us.sampled_at_utc < ?
+            GROUP BY s.id
+            ORDER BY s.started_at_utc DESC, s.id DESC
+            """,
+            (start_iso, end_iso),
+        ).fetchall()
+        if not rows:
+            return []
+
+        session_ids = [int(row["session_id"]) for row in rows]
+        recovery_gaps: dict[int, list[tuple[str, str]]] = {
+            session_id: [] for session_id in session_ids
+        }
+        for chunk in _chunked(session_ids, 900):
+            placeholders = ",".join("?" for _ in chunk)
+            gap_rows = self.connection.execute(
+                f"""
+                SELECT session_id, started_at_utc, ended_at_utc
+                FROM session_gaps
+                WHERE kind = 'recovery' AND session_id IN ({placeholders})
+                ORDER BY started_at_utc, id
+                """,
+                chunk,
+            ).fetchall()
+            for gap in gap_rows:
+                recovery_gaps[int(gap["session_id"])].append(
+                    (gap["started_at_utc"], gap["ended_at_utc"])
+                )
+
+        drop_counts: dict[int, int] = {session_id: 0 for session_id in session_ids}
+        for chunk in _chunked(session_ids, 900):
+            placeholders = ",".join("?" for _ in chunk)
+            drop_rows = self.connection.execute(
+                f"""
+                SELECT session_id, COUNT(*) AS drop_count
+                FROM speed_drop_events
+                WHERE started_at_utc >= ? AND started_at_utc < ?
+                  AND session_id IN ({placeholders})
+                GROUP BY session_id
+                """,
+                [start_iso, end_iso, *chunk],
+            ).fetchall()
+            for drop in drop_rows:
+                drop_counts[int(drop["session_id"])] = int(drop["drop_count"])
+
+        period_start = period.start_utc
+        period_end = period.end_utc
+        current = parse_utc(current_iso)
+        result: list[PeriodSessionRow] = []
+        for row in rows:
+            session_id = int(row["session_id"])
+            session_start = parse_utc(row["started_at_utc"])
+            session_end = (
+                parse_utc(row["ended_at_utc"])
+                if row["ended_at_utc"]
+                else current
+            )
+            if session_end < session_start:
+                session_end = session_start
+            overlap_start = max(session_start, period_start)
+            overlap_end = min(session_end, period_end)
+            overlap_seconds = max(
+                0, int((overlap_end - overlap_start).total_seconds())
+            )
+            recovery_seconds = 0
+            for gap_start_text, gap_end_text in recovery_gaps[session_id]:
+                gap_start = max(parse_utc(gap_start_text), overlap_start)
+                gap_end = min(parse_utc(gap_end_text), overlap_end)
+                if gap_end > gap_start:
+                    recovery_seconds += int((gap_end - gap_start).total_seconds())
+            recovery_seconds = min(recovery_seconds, overlap_seconds)
+            duration_seconds = max(0, overlap_seconds - recovery_seconds)
+            result.append(
+                PeriodSessionRow(
+                    session_id=session_id,
+                    connection_id=int(row["connection_id"]),
+                    connection_name=row["connection_name"],
+                    connection_device_type=row["connection_device_type"],
+                    started_at_utc=row["started_at_utc"],
+                    ended_at_utc=row["ended_at_utc"],
+                    state=row["state"],
+                    rx_bytes=int(row["rx_bytes"] or 0),
+                    tx_bytes=int(row["tx_bytes"] or 0),
+                    duration_seconds=duration_seconds,
+                    recovery_gap_seconds=recovery_seconds,
+                    drop_count=drop_counts.get(session_id, 0),
+                )
+            )
+        return result
+
+    def period_statistics(
+        self, period: Period, now_utc: str | None = None
+    ) -> PeriodStatistics:
+        """Return aggregated statistics for one local period."""
+        rows = tuple(self.list_period_session_rows(period, now_utc=now_utc))
+        return PeriodStatistics(
+            period_key=period.key,
+            kind=period.kind,
+            label=period.label,
+            start_at_utc=period.start_utc_iso,
+            end_at_utc=period.end_utc_iso,
+            rx_bytes=sum(row.rx_bytes for row in rows),
+            tx_bytes=sum(row.tx_bytes for row in rows),
+            session_count=len(rows),
+            duration_seconds=sum(row.duration_seconds for row in rows),
+            recovery_gap_seconds=sum(row.recovery_gap_seconds for row in rows),
+            drop_count=sum(row.drop_count for row in rows),
+            rows=rows,
+        )
+
+    def aggregate_usage_by_day(
+        self, start_at_utc: str, end_at_utc: str
+    ) -> dict[str, tuple[int, int]]:
+        """Group sample deltas by UTC day in SQL over a half-open interval."""
+        rows = self.connection.execute(
+            """
+            SELECT substr(sampled_at_utc, 1, 10) AS bucket,
+                   COALESCE(SUM(rx_delta_bytes), 0) AS rx_bytes,
+                   COALESCE(SUM(tx_delta_bytes), 0) AS tx_bytes
+            FROM usage_samples
+            WHERE sampled_at_utc >= ? AND sampled_at_utc < ?
+            GROUP BY bucket
+            ORDER BY bucket
+            """,
+            (start_at_utc, end_at_utc),
+        ).fetchall()
+        return {
+            str(row["bucket"]): (int(row["rx_bytes"]), int(row["tx_bytes"]))
+            for row in rows
+        }
+
+    def aggregate_usage_by_month(
+        self, start_at_utc: str, end_at_utc: str
+    ) -> dict[str, tuple[int, int]]:
+        """Group sample deltas by UTC month in SQL over a half-open interval."""
+        rows = self.connection.execute(
+            """
+            SELECT substr(sampled_at_utc, 1, 7) AS bucket,
+                   COALESCE(SUM(rx_delta_bytes), 0) AS rx_bytes,
+                   COALESCE(SUM(tx_delta_bytes), 0) AS tx_bytes
+            FROM usage_samples
+            WHERE sampled_at_utc >= ? AND sampled_at_utc < ?
+            GROUP BY bucket
+            ORDER BY bucket
+            """,
+            (start_at_utc, end_at_utc),
+        ).fetchall()
+        return {
+            str(row["bucket"]): (int(row["rx_bytes"]), int(row["tx_bytes"]))
+            for row in rows
+        }
+
+    def aggregate_usage_by_week(
+        self,
+        start_at_utc: str,
+        end_at_utc: str,
+        tz=None,
+    ) -> dict[str, tuple[int, int]]:
+        """Group sample deltas into local ISO weeks (Monday start) in Python."""
+        rows = self.connection.execute(
+            """
+            SELECT sampled_at_utc, rx_delta_bytes, tx_delta_bytes
+            FROM usage_samples
+            WHERE sampled_at_utc >= ? AND sampled_at_utc < ?
+            ORDER BY sampled_at_utc, id
+            """,
+            (start_at_utc, end_at_utc),
+        ).fetchall()
+        totals: dict[str, list[int]] = {}
+        for row in rows:
+            local = to_local(row["sampled_at_utc"], tz)
+            iso = local.date().isocalendar()
+            key = f"{iso.year:04d}-W{iso.week:02d}"
+            bucket = totals.setdefault(key, [0, 0])
+            bucket[0] += int(row["rx_delta_bytes"])
+            bucket[1] += int(row["tx_delta_bytes"])
+        return {key: (values[0], values[1]) for key, values in totals.items()}
 
     # -- checkpoints ---------------------------------------------------
 
@@ -1173,6 +1406,7 @@ def _summary_from_row(row: sqlite3.Row) -> SessionSummary:
         state=row["state"],
         gap_count=row["gap_count"],
         drop_count=row["drop_count"],
+        recovery_gap_seconds=row["recovery_gap_seconds"],
     )
 
 
