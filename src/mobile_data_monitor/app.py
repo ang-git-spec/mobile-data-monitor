@@ -13,7 +13,10 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .constants import APP_ID, APP_NAME  # noqa: E402
+from .services.alert_service import AlertService  # noqa: E402
 from .services.clock import Clock, SystemClock  # noqa: E402
+from .services.notification_service import NotificationService  # noqa: E402
+from .services.recovery_service import RecoveryError, RecoveryService  # noqa: E402
 from .services.network_manager import (  # noqa: E402
     ConnectionInfo,
     NetworkManagerAdapter,
@@ -28,6 +31,7 @@ from .services.session_service import (  # noqa: E402
     SessionServiceError,
 )
 from .services.traffic_source import TrafficSource  # noqa: E402
+from .ui.alerts_view import AlertsView  # noqa: E402
 from .ui.dashboard_view import DashboardView  # noqa: E402
 from .ui.history_view import HistoryView  # noqa: E402
 from .ui.main_window import MainWindow  # noqa: E402
@@ -52,9 +56,13 @@ class MobileDataMonitorApp(Gtk.Application):
         self._network_manager = network_manager
         self._confirm_close = confirm_close
         self._session_service: SessionService | None = None
+        self._alert_service: AlertService | None = None
+        self._notification_service: NotificationService | None = None
+        self._recovery_service: RecoveryService | None = None
         self._window: Gtk.ApplicationWindow | None = None
         self._dashboard: DashboardView | None = None
         self._history: HistoryView | None = None
+        self._alerts: AlertsView | None = None
         self._connection = None
         self._timer_id = 0
 
@@ -84,6 +92,9 @@ class MobileDataMonitorApp(Gtk.Application):
         )
         history = HistoryView(self._repository, self._session_service)
         history.on_changed = self._refresh_after_history_change
+        alerts = AlertsView(
+            self._repository, self._alert_service, on_changed=self._refresh_alerts
+        )
         window = MainWindow(
             self,
             dashboard,
@@ -92,9 +103,11 @@ class MobileDataMonitorApp(Gtk.Application):
             on_close=self._on_close,
             history=history,
             on_focus=self._on_window_focus,
+            alerts=alerts,
         )
         self._dashboard = dashboard
         self._history = history
+        self._alerts = alerts
         self._window = window
 
         try:
@@ -111,6 +124,8 @@ class MobileDataMonitorApp(Gtk.Application):
             )
         self._refresh_connections()
         window.present()
+        self._check_alerts_on_startup()
+        self._check_recovery()
 
     def do_shutdown(self) -> None:
         self._stop_timer()
@@ -139,13 +154,90 @@ class MobileDataMonitorApp(Gtk.Application):
         if self._network_manager is None:
             self._network_manager = NetworkManagerAdapter(repository=self._repository)
             self._network_manager.watch(self._on_network_change)
+        if self._notification_service is None:
+            self._notification_service = NotificationService(application=self)
         if self._session_service is None:
             self._session_service = SessionService(
                 self._repository,
                 self._traffic_source,
                 self._clock,
+                notifier=self._notification_service,
                 network_manager=self._network_manager,
             )
+        if self._alert_service is None:
+            self._alert_service = AlertService(
+                self._repository,
+                notifier=self._notification_service,
+                clock=self._clock,
+                session_service=self._session_service,
+            )
+        if self._recovery_service is None:
+            self._recovery_service = RecoveryService(
+                self._repository,
+                self._clock,
+                self._session_service,
+                notifier=self._notification_service,
+            )
+
+    # -- recovery ------------------------------------------------------
+
+    def _check_recovery(self) -> None:
+        """Offer Resume or Finalize when a previous run left a session open."""
+        if self._recovery_service is None or self._window is None:
+            return
+        candidate = self._recovery_service.detect()
+        if candidate is None:
+            return
+        if self._notification_service is not None:
+            self._notification_service.recovery_prompt(candidate.session_id)
+        self._window.present_recovery(
+            candidate, self._on_recovery_resume, self._on_recovery_finalize
+        )
+
+    def _on_recovery_resume(self) -> None:
+        if self._recovery_service is None or self._window is None:
+            return
+        try:
+            snapshot = self._recovery_service.resume()
+        except RecoveryError as exc:
+            self._window.set_error(str(exc))
+            return
+        self._window.set_error(None)
+        self._window.update(snapshot)
+        if self._network_manager is not None:
+            self._network_manager.start_reconciliation()
+        if self._alert_service is not None:
+            self._alert_service.reset_usage_cache()
+        self._refresh_alerts()
+        self._start_timer()
+
+    def _on_recovery_finalize(self) -> None:
+        if self._recovery_service is None or self._window is None:
+            return
+        try:
+            self._recovery_service.finalize()
+        except RecoveryError as exc:
+            self._window.set_error(str(exc))
+            return
+        self._window.set_error(None)
+        if self._history is not None:
+            self._history.reload()
+        if self._alert_service is not None:
+            self._alert_service.reset_usage_cache()
+        self._refresh_alerts()
+
+    # -- alerts --------------------------------------------------------
+
+    def _check_alerts_on_startup(self) -> None:
+        """Show an in-app indicator for rules exceeded while the app was closed."""
+        if self._alert_service is None or self._alerts is None:
+            return
+        exceeded = self._alert_service.check_exceeded_on_startup()
+        self._alerts.set_exceeded(exceeded)
+
+    def _refresh_alerts(self) -> None:
+        if self._alerts is not None:
+            self._alerts.refresh()
 
     def _refresh_connections(self) -> None:
         if self._window is None:
@@ -309,6 +401,10 @@ class MobileDataMonitorApp(Gtk.Application):
         self._stop_reconciliation()
         if self._history is not None:
             self._history.reload()
+        if self._alert_service is not None:
+            self._alert_service.reset_usage_cache()
+            self._alert_service.evaluate(force=True)
+        self._refresh_alerts()
 
     def _on_tick(self) -> bool:
         if self._session_service is None or self._window is None:
@@ -321,6 +417,11 @@ class MobileDataMonitorApp(Gtk.Application):
             self._stop_timer()
             return GLib.SOURCE_REMOVE
         self._window.update(snapshot)
+        if self._alert_service is not None:
+            self._alert_service.observe_snapshot(snapshot)
+            fired = self._alert_service.evaluate()
+            if fired:
+                self._refresh_alerts()
         if not self._session_service.is_active:
             self._timer_id = 0
             self._stop_reconciliation()

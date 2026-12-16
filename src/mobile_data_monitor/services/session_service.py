@@ -388,6 +388,100 @@ class SessionService:
         self._persist_checkpoint(now_iso, now_boottime)
         return self._snapshot("monitoring")
 
+    def resume_session(
+        self,
+        session: Session,
+        connection: Connection,
+        checkpoint: SessionCheckpoint | None = None,
+        now_utc: str | None = None,
+    ) -> LiveSnapshot:
+        """Reattach an interrupted session after the user confirms Resume.
+
+        Accumulated totals and duration come from the durable checkpoint, and the
+        current counters become a fresh baseline so traffic that occurred while the
+        app was down is never attributed to the session.
+        """
+        if self.is_active:
+            raise SessionAlreadyActive("a session is already active")
+        if session.state != "interrupted":
+            raise SessionServiceError("only an interrupted session can be resumed")
+        if not connection.interface_name:
+            raise MeasurementUnavailable(
+                "the selected connection has no network interface"
+            )
+
+        try:
+            initial = self.traffic_source.read_counters(connection.interface_name)
+        except TrafficSourceError as exc:
+            raise MeasurementUnavailable(
+                f"cannot read traffic counters ({exc.kind})"
+            ) from exc
+
+        now_iso = now_utc or self.clock.now_utc_iso()
+        now_boottime = self.clock.boottime()
+        base_rx = checkpoint.rx_bytes if checkpoint is not None else session.rx_bytes
+        base_tx = checkpoint.tx_bytes if checkpoint is not None else session.tx_bytes
+        base_duration = (
+            checkpoint.duration_seconds
+            if checkpoint is not None
+            else session.duration_seconds
+        )
+
+        tracker = MeasurementTracker(
+            display_window=DISPLAY_WINDOW_SAMPLES,
+            evaluation_window=EVALUATION_WINDOW_SAMPLES,
+            discontinuity_seconds=DISCONTINUITY_SECONDS,
+        )
+        tracker.resume(
+            initial.rx_bytes,
+            initial.tx_bytes,
+            initial.read_at_monotonic,
+            base_rx,
+            base_tx,
+        )
+
+        session.state = "active"
+        session.duration_seconds = base_duration
+        session.rx_bytes = base_rx
+        session.tx_bytes = base_tx
+        session.updated_at_utc = now_iso
+        self.repository.update_session(session)
+
+        self._session = session
+        self._connection = connection
+        self._tracker = tracker
+        # Anchor duration to the restored value, not to process uptime: a reboot
+        # resets boottime, so elapsed-since-start would be meaningless.
+        self._started_boottime = now_boottime - (
+            base_duration + session.recovery_gap_seconds
+        )
+        self._last_sample_boottime = now_boottime
+        self._last_checkpoint_boottime = now_boottime
+        self._last_sample_utc = (
+            checkpoint.last_sample_at_utc if checkpoint is not None else None
+        )
+        self._last_sample_rx = base_rx
+        self._last_sample_tx = base_tx
+        self._connection_available = True
+        self._failure_started_utc = None
+        self._failure_started_boottime = None
+        self._failure_reason = None
+        self._connection_blocked = False
+        self._pending_connection_change = None
+        self._needs_rebase = False
+        self._last_down_mbps = 0.0
+        self._last_up_mbps = 0.0
+        self._last_eval_down_mbps = (
+            (checkpoint.down_mbps_60s or 0.0) if checkpoint is not None else 0.0
+        )
+        self._last_eval_up_mbps = (
+            (checkpoint.up_mbps_60s or 0.0) if checkpoint is not None else 0.0
+        )
+        self._last_error = None
+
+        self._persist_checkpoint(now_iso, now_boottime)
+        return self._snapshot("monitoring")
+
     def tick(self, now_utc: str | None = None) -> LiveSnapshot:
         """Read counters once and update totals, speeds, samples, and checkpoints."""
         if not self.is_active or self._tracker is None or self._connection is None:
@@ -816,11 +910,18 @@ class SessionService:
             kind="disk_write_failed",
         )
 
-    def _notify(self, title: str, body: str, kind: str) -> None:
+    def _notify(self, title: str, body: str, kind: str, **context) -> None:
         if self.notifier is None:
             return
+        if self._session is not None:
+            context.setdefault("session_id", self._session.id)
         try:
-            self.notifier.notify(title, body, kind=kind)
+            self.notifier.notify(title, body, kind=kind, **context)
+        except TypeError:  # a minimal notifier that accepts no context
+            try:
+                self.notifier.notify(title, body, kind=kind)
+            except Exception:  # pragma: no cover - notifications are best-effort
+                self.logger.warning("notification_failed", "local notification failed")
         except Exception:  # pragma: no cover - notifications are best-effort
             self.logger.warning("notification_failed", "local notification failed")
 

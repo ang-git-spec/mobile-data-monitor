@@ -143,6 +143,27 @@ class MeasurementTracker:
         self._eval_down.clear()
         self._eval_up.clear()
 
+    def resume(
+        self,
+        rx_bytes: int,
+        tx_bytes: int,
+        read_at_monotonic: float,
+        rx_bytes_total: int,
+        tx_bytes_total: int,
+    ) -> None:
+        """Restore an interrupted session's totals and set a fresh counter baseline.
+
+        Counters may have advanced arbitrarily while the app was down (or restarted),
+        so the current reading becomes the new baseline and nothing is attributed to
+        the session until the next reading. Accumulated totals come from the durable
+        checkpoint rather than from this process's memory.
+        """
+        self._validate_counters(rx_bytes, tx_bytes)
+        self._validate_counters(rx_bytes_total, tx_bytes_total)
+        self.start(rx_bytes, tx_bytes, read_at_monotonic)
+        self.rx_bytes_total = int(rx_bytes_total)
+        self.tx_bytes_total = int(tx_bytes_total)
+
     def update(
         self, rx_bytes: int, tx_bytes: int, read_at_monotonic: float
     ) -> MeasurementUpdate:

@@ -730,6 +730,32 @@ class Repository:
         ).fetchone()
         return int(row[0]) if row else 0
 
+    def get_last_usage_sample(self, session_id: int) -> UsageSample | None:
+        """Return a session's most recent sample, or None."""
+        row = self.connection.execute(
+            """
+            SELECT * FROM usage_samples
+            WHERE session_id = ?
+            ORDER BY sampled_at_utc DESC, id DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        ).fetchone()
+        return _usage_sample_from_row(row) if row else None
+
+    # -- recovery anchors ---------------------------------------------
+
+    def sum_recovery_gap_seconds(self, session_id: int) -> int:
+        """Return the recorded recovery gaps for one session."""
+        row = self.connection.execute(
+            """
+            SELECT COALESCE(SUM(duration_seconds), 0) FROM session_gaps
+            WHERE session_id = ? AND kind = 'recovery'
+            """,
+            (session_id,),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
     # -- statistics ----------------------------------------------------
 
     def list_period_session_rows(
@@ -1272,6 +1298,63 @@ class Repository:
                 (rule_id,),
             ).fetchall()
         return [_alert_event_from_row(row) for row in rows]
+
+    def get_alert_event(self, rule_id: int, period_key: str) -> AlertEvent | None:
+        """Return the one event for a rule and period, if it fired."""
+        row = self.connection.execute(
+            "SELECT * FROM alert_events WHERE rule_id = ? AND period_key = ?",
+            (rule_id, period_key),
+        ).fetchone()
+        return _alert_event_from_row(row) if row else None
+
+    def record_alert_fired(
+        self,
+        rule: AlertRule,
+        period_key: str,
+        usage_bytes: int,
+        fired_at_utc: str,
+    ) -> AlertEvent | None:
+        """Insert the event and advance ``last_notified_period_key`` atomically.
+
+        Returns None when this rule already fired in the period, so a repeated
+        evaluation can never notify twice. Both statements share one transaction.
+        """
+        if rule.id is None:
+            raise ValueError("alert rule id is required to record a fired alert")
+        try:
+            cursor = self.connection.execute(
+                """
+                INSERT INTO alert_events (rule_id, fired_at_utc, period_key, usage_bytes)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(rule_id, period_key) DO NOTHING
+                """,
+                (rule.id, fired_at_utc, period_key, int(usage_bytes)),
+            )
+            if cursor.rowcount == 0:
+                self.connection.commit()
+                return None
+            event_id = int(cursor.lastrowid)
+            self.connection.execute(
+                """
+                UPDATE alert_rules
+                SET last_notified_period_key = ?, updated_at_utc = ?
+                WHERE id = ?
+                """,
+                (period_key, fired_at_utc, rule.id),
+            )
+            self.connection.commit()
+        except Exception:
+            self.connection.rollback()
+            raise
+        rule.last_notified_period_key = period_key
+        rule.updated_at_utc = fired_at_utc
+        return AlertEvent(
+            id=event_id,
+            rule_id=rule.id,
+            fired_at_utc=fired_at_utc,
+            period_key=period_key,
+            usage_bytes=int(usage_bytes),
+        )
 
     # -- app settings --------------------------------------------------
 

@@ -13,8 +13,10 @@ from gi.repository import Gtk  # noqa: E402
 from ..constants import APP_NAME, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH  # noqa: E402
 from ..domain.models import Connection  # noqa: E402
 from ..services.session_service import LiveSnapshot  # noqa: E402
+from .alerts_view import AlertsView  # noqa: E402
 from .dashboard_view import DashboardView  # noqa: E402
 from .history_view import HistoryView  # noqa: E402
+from .recovery_dialog import RecoveryDialog  # noqa: E402
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -29,11 +31,14 @@ class MainWindow(Gtk.ApplicationWindow):
         on_close: Callable[[], bool] | None = None,
         history: HistoryView | None = None,
         on_focus: Callable[[], None] | None = None,
+        alerts: AlertsView | None = None,
     ) -> None:
         super().__init__(application=application, title=APP_NAME)
         self.set_default_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
         self.dashboard = dashboard
         self.history = history
+        self.alerts = alerts
+        self.recovery_dialog: RecoveryDialog | None = None
         self.on_start = on_start
         self.on_stop = on_stop
         self.on_close = on_close
@@ -57,6 +62,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.history_toggle.connect("clicked", lambda _button: self.show_history())
         self.history_toggle.set_sensitive(history is not None)
         nav.append(self.history_toggle)
+        self.alerts_toggle = Gtk.ToggleButton(label="Alerts")
+        self.alerts_toggle.set_group(self.dashboard_toggle)
+        self.alerts_toggle.connect("clicked", lambda _button: self.show_alerts())
+        self.alerts_toggle.set_sensitive(alerts is not None)
+        nav.append(self.alerts_toggle)
         header.pack_start(nav)
 
         self.start_button = Gtk.Button(label="Start")
@@ -84,6 +94,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stack.add_named(dashboard, "dashboard")
         if history is not None:
             self.stack.add_named(history, "history")
+        if alerts is not None:
+            self.stack.add_named(alerts, "alerts")
         self.stack.set_visible_child_name("dashboard")
         content.append(self.stack)
         self.set_child(content)
@@ -125,6 +137,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.history_toggle.set_active(True)
         self.stack.set_visible_child_name("history")
         self.history.reload()
+
+    def show_alerts(self) -> None:
+        """Switch to alert configuration and refresh rules and events."""
+        if self.alerts is None:
+            return
+        self.alerts_toggle.set_active(True)
+        self.stack.set_visible_child_name("alerts")
+        self.alerts.refresh()
+
+    def present_recovery(self, candidate, on_resume, on_finalize) -> RecoveryDialog:
+        """Open the Resume-or-Finalize prompt for an interrupted session."""
+        dialog = RecoveryDialog(self, candidate, on_resume, on_finalize)
+        self.recovery_dialog = dialog
+        dialog.present()
+        return dialog
 
     def update(self, snapshot: LiveSnapshot) -> None:
         """Apply a live snapshot to the dashboard and button states."""

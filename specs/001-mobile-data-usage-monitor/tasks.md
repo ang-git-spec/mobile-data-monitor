@@ -209,18 +209,18 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ### Tests for User Story 6 (REQUIRED)
 
-- [ ] T082 [P] [US6] Write unit tests for interrupted-session detection and recovery-gap math in `tests/unit/test_recovery.py`.
-- [ ] T083 [P] [US6] Write integration tests for resume, finalize, no double counting, at most 30 seconds lost, gap excluded from duration, and no prompt after a clean stop in `tests/integration/test_recovery_service.py`.
-- [ ] T084 [P] [US6] Write an integration test for counter re-baselining after downtime in `tests/integration/test_recovery_counters.py`.
+- [X] T082 [P] [US6] Write unit tests for interrupted-session detection and recovery-gap math in `tests/unit/test_recovery.py`.
+- [X] T083 [P] [US6] Write integration tests for resume, finalize, no double counting, at most 30 seconds lost, gap excluded from duration, and no prompt after a clean stop in `tests/integration/test_recovery_service.py`.
+- [X] T084 [P] [US6] Write an integration test for counter re-baselining after downtime in `tests/integration/test_recovery_counters.py`.
 
 ### Implementation for User Story 6
 
-- [ ] T085 [US6] Implement `src/mobile_data_monitor/services/recovery_service.py` to detect `active` sessions on startup and mark them `interrupted` per `data-model.md` `sessions.state`.
-- [ ] T086 [US6] Implement the Resume flow with gap recording and counter re-baseline in `src/mobile_data_monitor/services/recovery_service.py` and `src/mobile_data_monitor/services/session_service.py`, using `data-model.md` `sessions.recovery_gap_seconds` and `session_checkpoints.session_id`.
-- [ ] T087 [US6] Implement the Finalize flow ending at the last checkpoint and marking the session `recovered` in `src/mobile_data_monitor/services/recovery_service.py`.
-- [ ] T088 [US6] Implement the recovery prompt UI with Resume and Finalize choices in `src/mobile_data_monitor/ui/recovery_dialog.py`, and open it from `src/mobile_data_monitor/ui/main_window.py`.
-- [ ] T089 [US6] Harden checkpoint write/read and crash-safe cleanup in `src/mobile_data_monitor/services/session_service.py` and `src/mobile_data_monitor/services/repository.py`, including persistence of `counter_reset` and `suspend` gap kinds and an assertion that a simulated crash loses at most the current 30-second checkpoint interval of usage.
-- [ ] T090 [US6] Add recovery scenarios and expected outcomes to `docs/testing.md`.
+- [X] T085 [US6] Implement `src/mobile_data_monitor/services/recovery_service.py` to detect `active` sessions on startup and mark them `interrupted` per `data-model.md` `sessions.state`.
+- [X] T086 [US6] Implement the Resume flow with gap recording and counter re-baseline in `src/mobile_data_monitor/services/recovery_service.py` and `src/mobile_data_monitor/services/session_service.py`, using `data-model.md` `sessions.recovery_gap_seconds` and `session_checkpoints.session_id`.
+- [X] T087 [US6] Implement the Finalize flow ending at the last checkpoint and marking the session `recovered` in `src/mobile_data_monitor/services/recovery_service.py`.
+- [X] T088 [US6] Implement the recovery prompt UI with Resume and Finalize choices in `src/mobile_data_monitor/ui/recovery_dialog.py`, and open it from `src/mobile_data_monitor/ui/main_window.py`.
+- [X] T089 [US6] Harden checkpoint write/read and crash-safe cleanup in `src/mobile_data_monitor/services/session_service.py` and `src/mobile_data_monitor/services/repository.py`, including persistence of `counter_reset` and `suspend` gap kinds and an assertion that a simulated crash loses at most the current 30-second checkpoint interval of usage.
+- [X] T090 [US6] Add recovery scenarios and expected outcomes to `docs/testing.md`.
 
 **Checkpoint**: Recovery works after abrupt termination and reboot, with gap visibility and no double counting.
 
@@ -234,18 +234,18 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ### Tests for User Story 7 (REQUIRED)
 
-- [ ] T091 [P] [US7] Write unit tests for period keys and threshold evaluation in `tests/unit/test_alert_rules.py`.
-- [ ] T092 [P] [US7] Write integration tests for rule CRUD, persistence, once-per-period behavior, disabled rules, no-rules behavior, and app-closed catch-up in `tests/integration/test_alert_service.py`.
-- [ ] T093 [P] [US7] Write contract tests for the local notification sender and once-per-period notification IDs in `tests/integration/test_notifications.py`.
+- [X] T091 [P] [US7] Write unit tests for period keys and threshold evaluation in `tests/unit/test_alert_rules.py`.
+- [X] T092 [P] [US7] Write integration tests for rule CRUD, persistence, once-per-period behavior, disabled rules, no-rules behavior, and app-closed catch-up in `tests/integration/test_alert_service.py`.
+- [X] T093 [P] [US7] Write contract tests for the local notification sender and once-per-period notification IDs in `tests/integration/test_notifications.py`.
 
 ### Implementation for User Story 7
 
-- [ ] T094 [P] [US7] Implement alert rule domain logic and period keys in `src/mobile_data_monitor/domain/alert_rules.py`.
-- [ ] T095 [US7] Implement `src/mobile_data_monitor/services/alert_service.py` with in-memory period totals seeded from SQLite and at-most-5-second evaluation.
-- [ ] T096 [US7] Implement `src/mobile_data_monitor/services/notification_service.py` using `Gio.Notification` and `Gtk.Application.send_notification` for usage alerts, suspected speed drops with standardized "Suspected speed drop" wording, once-per-session recovery prompts (`recovery-<session_id>`), and once-per-outage connection-lost notifications (`connection-lost-<session_id>`), with an in-app fallback, per `contracts/notifications.md`.
-- [ ] T097 [US7] Implement the alert rule editor and event list in `src/mobile_data_monitor/ui/alerts_view.py`.
-- [ ] T098 [US7] Implement the app-closed exceeded-rule indicator on startup in `src/mobile_data_monitor/services/alert_service.py` and `src/mobile_data_monitor/ui/alerts_view.py`.
-- [ ] T099 [US7] Persist alert rules and events through `src/mobile_data_monitor/services/repository.py` using `data-model.md` `alert_rules.period`, `alert_rules.enabled`, `alert_rules.last_notified_period_key`, `alert_events.period_key`, and `alert_events.usage_bytes`, updating `last_notified_period_key` atomically with the event insert so a repeated evaluation cannot notify twice in the same period.
+- [X] T094 [P] [US7] Implement alert rule domain logic and period keys in `src/mobile_data_monitor/domain/alert_rules.py`.
+- [X] T095 [US7] Implement `src/mobile_data_monitor/services/alert_service.py` with in-memory period totals seeded from SQLite and at-most-5-second evaluation.
+- [X] T096 [US7] Implement `src/mobile_data_monitor/services/notification_service.py` using `Gio.Notification` and `Gtk.Application.send_notification` for usage alerts, suspected speed drops with standardized "Suspected speed drop" wording, once-per-session recovery prompts (`recovery-<session_id>`), and once-per-outage connection-lost notifications (`connection-lost-<session_id>`), with an in-app fallback, per `contracts/notifications.md`.
+- [X] T097 [US7] Implement the alert rule editor and event list in `src/mobile_data_monitor/ui/alerts_view.py`.
+- [X] T098 [US7] Implement the app-closed exceeded-rule indicator on startup in `src/mobile_data_monitor/services/alert_service.py` and `src/mobile_data_monitor/ui/alerts_view.py`.
+- [X] T099 [US7] Persist alert rules and events through `src/mobile_data_monitor/services/repository.py` using `data-model.md` `alert_rules.period`, `alert_rules.enabled`, `alert_rules.last_notified_period_key`, `alert_events.period_key`, and `alert_events.usage_bytes`, updating `last_notified_period_key` atomically with the event insert so a repeated evaluation cannot notify twice in the same period.
 
 **Checkpoint**: Alerts are local-only, once-per-period, persistent, and never flood the user.
 
