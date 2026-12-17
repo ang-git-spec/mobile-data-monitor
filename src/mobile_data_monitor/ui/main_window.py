@@ -109,7 +109,15 @@ class MainWindow(Gtk.ApplicationWindow):
         if correlation is not None:
             self.stack.add_named(correlation, "correlation")
         self.stack.set_visible_child_name("dashboard")
-        content.append(self.stack)
+        # The stack's minimum is the tallest page. Scrolling the whole stack keeps
+        # every page usable at the 1024x600 minimum without nested busy loops.
+        self.stack_scroller = Gtk.ScrolledWindow()
+        self.stack_scroller.set_policy(
+            Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC
+        )
+        self.stack_scroller.set_vexpand(True)
+        self.stack_scroller.set_child(self.stack)
+        content.append(self.stack_scroller)
         self.set_child(content)
 
         self.connect("close-request", self._close_requested)

@@ -1,0 +1,19 @@
+Source: mobile-data-monitor
+Section: net
+Priority: optional
+Maintainer: Mobile Data Monitor contributors <mobile-data-monitor@localhost>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: mobile-data-monitor
+Architecture: all
+Depends: ${misc:Depends}, python3, python3-gi, gir1.2-gtk-4.0, network-manager, libsqlite3-0
+Description: native mobile data usage monitor for phone hotspots
+ Mobile Data Monitor measures this computer's own traffic over a user-designated
+ phone Wi-Fi hotspot. It shows live totals and speeds, saves sessions to a local
+ SQLite database, filters day/week/month statistics, exports CSV, raises local
+ usage alerts, learns a speed baseline, detects sustained suspected speed drops,
+ correlates them with cumulative cycle usage, and recovers interrupted sessions.
+ .
+ It runs unprivileged, works offline, and never sends data off the machine.

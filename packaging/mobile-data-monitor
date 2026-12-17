@@ -1,0 +1,3 @@
+#!/bin/sh
+# Launcher installed as /usr/bin/mobile-data-monitor by the Debian package.
+exec python3 -m mobile_data_monitor "$@"

@@ -1,0 +1,7 @@
+mobile-data-monitor (0.1.0-1) unstable; urgency=medium
+
+  * Initial release: live hotspot measurement, history, statistics, CSV export,
+    alerts, baseline and suspected speed-drop detection, FUP correlation, and
+    interrupted-session recovery.
+
+ -- Mobile Data Monitor contributors <mobile-data-monitor@localhost>  Wed, 16 Dec 2026 12:00:00 +0000

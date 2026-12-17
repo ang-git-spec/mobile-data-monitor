@@ -128,12 +128,12 @@ headerbar {
 
 button.suggested-action {
   background-image: none;
-  background-color: #2f8f5b;
+  background-color: #1f6b40;
   color: #ffffff;
 }
 
 button.suggested-action:hover {
-  background-color: #36a66a;
+  background-color: #267a4d;
 }
 
 button.destructive-action {

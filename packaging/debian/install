@@ -1,0 +1,4 @@
+src/mobile_data_monitor usr/lib/python3/dist-packages/
+data/io.github.mobiledatamonitor.MobileDataMonitor.desktop usr/share/applications/
+data/icons/hicolor/scalable/apps/io.github.mobiledatamonitor.MobileDataMonitor.svg usr/share/icons/hicolor/scalable/apps/
+packaging/mobile-data-monitor usr/bin/

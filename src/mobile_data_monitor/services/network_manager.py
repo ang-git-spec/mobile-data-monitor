@@ -398,6 +398,7 @@ class NetworkManagerAdapter:
         self._reconcile_source = 0
         self._last_error: str | None = None
         self._primary_path: str | None = None
+        self.show_all_interfaces = False
 
     # -- contract ------------------------------------------------------
 
@@ -414,6 +415,14 @@ class NetworkManagerAdapter:
     def list_connections(self) -> list[ConnectionInfo]:
         """Return the cached ordered connection snapshot."""
         return list(self._connections)
+
+    def set_show_all_interfaces(self, enabled: bool) -> None:
+        """Expose non-Wi-Fi interfaces as explicit choices in the advanced mode.
+
+        This never changes what is counted: a session still measures only the one
+        explicitly designated interface, and hotspot suggestions stay Wi-Fi-only.
+        """
+        self.show_all_interfaces = bool(enabled)
 
     def get_connection(self, connection_id: int) -> ConnectionInfo | None:
         """Return one connection by stable local identifier."""

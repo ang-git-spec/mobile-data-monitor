@@ -31,10 +31,13 @@ class SettingsDialog(Gtk.Window):
         threshold_percent: int = DEFAULT_DROP_THRESHOLD_PERCENT,
         duration_seconds: int = DEFAULT_DROP_DURATION_SECONDS,
         start_day: int = 1,
-        on_save: Callable[[int, int, int], None] | None = None,
+        show_all_interfaces: bool = False,
+        on_save: Callable[[int, int, int, bool], None] | None = None,
         on_recalibrate: Callable[[], None] | None = None,
         on_reset_cycle: Callable[[], None] | None = None,
         confirm_reset: Callable[[], bool] | None = None,
+        on_delete_all_data: Callable[[], bool | None] | None = None,
+        confirm_delete_all: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(title="Detection and usage cycle settings")
         if parent is not None:
@@ -44,6 +47,8 @@ class SettingsDialog(Gtk.Window):
         self.on_recalibrate = on_recalibrate
         self.on_reset_cycle = on_reset_cycle
         self.confirm_reset = confirm_reset
+        self.on_delete_all_data = on_delete_all_data
+        self.confirm_delete_all = confirm_delete_all
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         box.set_margin_top(20)
@@ -80,6 +85,26 @@ class SettingsDialog(Gtk.Window):
         grid.attach(start_label, 0, 2, 1, 1)
         grid.attach(self.start_day_spin, 1, 2, 1, 1)
 
+        show_all_label = Gtk.Label(label="Show all interfaces (advanced)")
+        show_all_label.set_xalign(0)
+        self.show_all_switch = Gtk.Switch()
+        self.show_all_switch.set_active(bool(show_all_interfaces))
+        grid.attach(show_all_label, 0, 3, 1, 1)
+        grid.attach(self.show_all_switch, 1, 3, 1, 1)
+
+        show_all_warning = Gtk.Label(
+            label=(
+                "Off by default. When enabled, wired, VPN, virtual, bridge, bond, or "
+                "loopback interfaces can be designated explicitly. Counting still "
+                "uses only the single designated interface; it never sums interfaces "
+                "or follows the default route."
+            )
+        )
+        show_all_warning.set_xalign(0)
+        show_all_warning.set_wrap(True)
+        show_all_warning.add_css_class("warning-label")
+        box.append(show_all_warning)
+
         hint = Gtk.Label(
             label=(
                 "For months shorter than the chosen day the cycle boundary clamps "
@@ -106,6 +131,29 @@ class SettingsDialog(Gtk.Window):
         secondary.append(self.reset_cycle_button)
         box.append(secondary)
 
+        danger_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        danger_note = Gtk.Label(
+            label=(
+                "Delete all local data removes every session, sample, baseline, "
+                "drop event, cycle, alert rule, and setting from the local database. "
+                "It never touches files outside the application data directory."
+            )
+        )
+        danger_note.set_xalign(0)
+        danger_note.set_wrap(True)
+        danger_note.set_hexpand(True)
+        danger_note.add_css_class("empty-label")
+        danger_box.append(danger_note)
+        self._delete_armed = False
+        self.delete_all_button = Gtk.Button(label="Delete all local data")
+        self.delete_all_button.add_css_class("destructive-action")
+        self.delete_all_button.connect(
+            "clicked", lambda _button: self.request_delete_all_data()
+        )
+        self.delete_all_button.set_sensitive(on_delete_all_data is not None)
+        danger_box.append(self.delete_all_button)
+        box.append(danger_box)
+
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         actions.set_halign(Gtk.Align.END)
         cancel = Gtk.Button(label="Cancel")
@@ -119,15 +167,16 @@ class SettingsDialog(Gtk.Window):
 
         self.set_child(box)
 
-    def values(self) -> tuple[int, int, int]:
-        """Return ``(threshold_percent, duration_seconds, start_day)``."""
+    def values(self) -> tuple[int, int, int, bool]:
+        """Return threshold, duration, start day, and show-all interfaces."""
         return (
             int(self.threshold_spin.get_value()),
             int(self.duration_spin.get_value()),
             int(self.start_day_spin.get_value()),
+            self.show_all_switch.get_active(),
         )
 
-    def save(self) -> tuple[int, int, int]:
+    def save(self) -> tuple[int, int, int, bool]:
         """Invoke the save callback with the editor values and close."""
         values = self.values()
         if self.on_save is not None:
@@ -150,6 +199,25 @@ class SettingsDialog(Gtk.Window):
             return False
         self.on_reset_cycle()
         return True
+
+    def request_delete_all_data(self) -> bool:
+        """Arm the destructive button, requiring a second explicit click."""
+        if not self._delete_armed:
+            self._delete_armed = True
+            self.delete_all_button.set_label("Click again to delete all data")
+            return False
+        self._delete_armed = False
+        self.delete_all_button.set_label("Delete all local data")
+        return self.delete_all_data()
+
+    def delete_all_data(self) -> bool:
+        """Delete all local data after the optional explicit confirmation."""
+        if self.on_delete_all_data is None:
+            return False
+        if self.confirm_delete_all is not None and not self.confirm_delete_all():
+            return False
+        result = self.on_delete_all_data()
+        return result is not False
 
 
 __all__ = ["SettingsDialog"]

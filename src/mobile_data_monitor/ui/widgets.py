@@ -25,6 +25,7 @@ class ConnectionSelector(Gtk.Box):
         self.add_css_class("connection-selector")
         self._connections: list[ConnectionInfo] = []
         self._on_designate = on_designate
+        self._show_all_interfaces = False
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.dropdown = Gtk.DropDown.new_from_strings(
@@ -139,8 +140,17 @@ class ConnectionSelector(Gtk.Box):
         else:
             self._update_guidance()
 
+    def set_show_all_interfaces(self, enabled: bool) -> None:
+        """Allow explicitly designating non-Wi-Fi interfaces, with a warning."""
+        self._show_all_interfaces = bool(enabled)
+        self._selection_changed(self.dropdown, None)
+
     def _selection_changed(self, _dropdown: Gtk.DropDown, _param) -> None:
-        self.designate_button.set_sensitive(self.selected_connection is not None)
+        connection = self.selected_connection
+        self.designate_button.set_sensitive(
+            connection is not None
+            and (not connection.is_excluded or self._show_all_interfaces)
+        )
         self._update_guidance()
 
     def _update_guidance(self) -> None:
@@ -160,7 +170,22 @@ class ConnectionSelector(Gtk.Box):
             self.suggestion_label.set_text(
                 "No connections discovered. NetworkManager must be running to start."
             )
-        if excluded:
+        selected = self.selected_connection
+        if selected is not None and selected.is_excluded:
+            if self._show_all_interfaces:
+                self.excluded_label.set_text(
+                    f"Advanced: {selected.display_name} is not a Wi-Fi hotspot "
+                    "interface. You may designate it explicitly, but counting still "
+                    "uses only that interface; nothing else is ever added."
+                )
+            else:
+                self.excluded_label.set_text(
+                    f"{selected.display_name} is excluded from hotspot candidacy. "
+                    "Enable 'Show all interfaces' in Detection settings to designate "
+                    "it explicitly."
+                )
+            self.excluded_label.set_visible(True)
+        elif excluded:
             names = ", ".join(connection.display_name for connection in excluded)
             self.excluded_label.set_text(f"Excluded from hotspot candidacy: {names}")
             self.excluded_label.set_visible(True)

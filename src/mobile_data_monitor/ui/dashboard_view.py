@@ -184,6 +184,10 @@ class DashboardView(Gtk.Box):
         )
         self.route_warning_label.set_visible(True)
 
+    def set_show_all_interfaces(self, enabled: bool) -> None:
+        """Relay the advanced show-all option to the connection selector."""
+        self.connection_selector.set_show_all_interfaces(enabled)
+
     def set_selector_error(self, message: str | None) -> None:
         """Relay a NetworkManager availability or permission warning."""
         self.connection_selector.set_error(message)

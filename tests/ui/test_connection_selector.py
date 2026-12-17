@@ -75,3 +75,41 @@ def test_designate_button_reports_explicit_choice(gtk) -> None:
     view.connection_selector.dropdown.set_selected(1)
     view.connection_selector.designate_button.emit("clicked")
     assert chosen == [wifi]
+
+
+def test_show_all_interfaces_is_off_by_default_and_warns_when_enabled(gtk) -> None:
+    from mobile_data_monitor.services.network_manager import (
+        ConnectionInfo,
+        NetworkManagerAdapter,
+    )
+    from mobile_data_monitor.ui.dashboard_view import DashboardView
+
+    fiber = ConnectionInfo(
+        connection_id=2,
+        display_name="Home fiber",
+        device_type="ethernet",
+        interface_name="enp0s31f6",
+        state="available",
+    )
+    view = DashboardView()
+    view.set_connections([fiber])
+    selector = view.connection_selector
+    selector.dropdown.set_selected(1)
+
+    assert selector.selected_connection == fiber
+    assert selector.designate_button.get_sensitive() is False
+    assert "excluded from hotspot candidacy" in selector.excluded_label.get_text()
+
+    view.set_show_all_interfaces(True)
+    assert selector.designate_button.get_sensitive() is True
+    assert "Advanced" in selector.excluded_label.get_text()
+    assert "counting still uses only that interface" in (
+        selector.excluded_label.get_text()
+    )
+
+    # The adapter flag never turns a non-Wi-Fi interface into a hotspot suggestion.
+    adapter = NetworkManagerAdapter()
+    assert adapter.show_all_interfaces is False
+    adapter.set_show_all_interfaces(True)
+    assert adapter.show_all_interfaces is True
+    assert fiber.is_hotspot_candidate is False

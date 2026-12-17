@@ -1,0 +1,25 @@
+#!/bin/sh
+# Package removal must never touch the user's local history.
+#
+# dpkg removes package-owned files itself; this script only performs idempotent
+# cleanup of the program, desktop entry, icon, and compiled bytecode caches.
+# $XDG_DATA_HOME/mobile-data-monitor/ is deliberately preserved on remove and purge.
+
+set -e
+
+case "$1" in
+    remove|purge)
+        rm -f /usr/bin/mobile-data-monitor
+        rm -f /usr/share/applications/io.github.mobiledatamonitor.MobileDataMonitor.desktop
+        rm -f /usr/share/icons/hicolor/scalable/apps/io.github.mobiledatamonitor.MobileDataMonitor.svg
+        rm -rf /usr/lib/python3/dist-packages/mobile_data_monitor/__pycache__
+        ;;
+esac
+
+if [ "$1" = "purge" ]; then
+    echo 'Mobile Data Monitor user data was preserved in $XDG_DATA_HOME/mobile-data-monitor/'
+    echo '(fallback: ~/.local/share/mobile-data-monitor/).'
+    echo 'Delete that directory manually, or use the app'"'"'s "Delete all local data" action, to remove it.'
+fi
+
+exit 0

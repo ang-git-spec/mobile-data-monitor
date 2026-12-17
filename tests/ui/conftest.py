@@ -32,3 +32,17 @@ def gtk():
         require_display_or_skip()
     Gtk.init()
     return Gtk
+
+
+@pytest.fixture(scope="session")
+def gtk_application(gtk):
+    """One registered ``Gtk.Application`` shared by every UI test window.
+
+    Registering several GApplication instances in one process is not supported by
+    GIO and crashes GTK on teardown, so tests reuse this one.
+    """
+    application = gtk.Application(
+        application_id="io.github.mobiledatamonitor.TestSuite"
+    )
+    application.register(None)
+    yield application

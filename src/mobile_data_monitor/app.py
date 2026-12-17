@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -19,6 +20,7 @@ from .constants import (  # noqa: E402
     DEFAULT_DROP_THRESHOLD_PERCENT,
     SETTING_DROP_DURATION_SECONDS,
     SETTING_DROP_THRESHOLD_PERCENT,
+    SETTING_SHOW_ALL_INTERFACES,
 )
 from .services.alert_service import AlertService  # noqa: E402
 from .services.clock import Clock, SystemClock  # noqa: E402
@@ -30,20 +32,41 @@ from .services.network_manager import (  # noqa: E402
 )
 from .services.repository import (  # noqa: E402
     ConnectionConfirmationRequired,
+    DatabaseOpenError,
+    FreshStartConfirmationRequired,
     Repository,
-    initialize_database,
+    initialize_database_with_fallback,
+    start_fresh_database,
 )
 from .services.session_service import (  # noqa: E402
     SessionService,
     SessionServiceError,
 )
-from .services.traffic_source import TrafficSource  # noqa: E402
+from .services.traffic_source import CounterSample, TrafficSource  # noqa: E402
 from .ui.alerts_view import AlertsView  # noqa: E402
 from .ui.correlation_view import CorrelationView  # noqa: E402
 from .ui.dashboard_view import DashboardView  # noqa: E402
 from .ui.history_view import HistoryView  # noqa: E402
 from .ui.main_window import MainWindow  # noqa: E402
 from .ui.settings_dialog import SettingsDialog  # noqa: E402
+
+
+class _DemoTrafficSource:
+    """Deterministic synthetic counters used only by ``--demo-mode`` resource tests.
+
+    The demo mode exists so the real GTK process can be measured with ``/proc``
+    without a hotspot, root, or NetworkManager. It never touches a real interface.
+    """
+
+    def __init__(self) -> None:
+        self._rx = 0
+        self._tx = 0
+
+    def read_counters(self, interface_name: str = "demo0") -> CounterSample:
+        """Return monotonically increasing synthetic counters."""
+        self._rx += 250_000
+        self._tx += 125_000
+        return CounterSample(interface_name, self._rx, self._tx, time.monotonic())
 
 
 class MobileDataMonitorApp(Gtk.Application):
@@ -56,6 +79,8 @@ class MobileDataMonitorApp(Gtk.Application):
         clock: Clock | None = None,
         network_manager: NetworkManagerAdapter | None = None,
         confirm_close: Callable[[], bool] | None = None,
+        demo_mode: bool = False,
+        demo_seconds: int = 60,
     ) -> None:
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self._repository = repository
@@ -64,6 +89,9 @@ class MobileDataMonitorApp(Gtk.Application):
         self._traffic_source = traffic_source
         self._network_manager = network_manager
         self._confirm_close = confirm_close
+        self._demo_mode = bool(demo_mode)
+        self._demo_seconds = max(1, int(demo_seconds))
+        self._demo_stop_id = 0
         self._session_service: SessionService | None = None
         self._alert_service: AlertService | None = None
         self._notification_service: NotificationService | None = None
@@ -76,6 +104,8 @@ class MobileDataMonitorApp(Gtk.Application):
         self._settings_dialog: SettingsDialog | None = None
         self._connection = None
         self._timer_id = 0
+        self._storage_warning: str | None = None
+        self._database_error_window: Gtk.Window | None = None
 
     # -- lifecycle -----------------------------------------------------
 
@@ -92,6 +122,9 @@ class MobileDataMonitorApp(Gtk.Application):
             return
         try:
             self._ensure_services()
+        except DatabaseOpenError as exc:
+            self._show_database_error(exc)
+            return
         except Exception as exc:  # pragma: no cover - requires a live display
             self._show_fatal_error(exc)
             return
@@ -130,23 +163,72 @@ class MobileDataMonitorApp(Gtk.Application):
         self._window = window
 
         try:
-            self._connection = self._repository.get_designated_connection()
+            if self._demo_mode:
+                self._connection = self._ensure_demo_connection()
+            else:
+                self._connection = self._repository.get_designated_connection()
         except Exception as exc:  # pragma: no cover - database failure path
             window.set_error(f"Could not read the hotspot designation: {exc}")
             self._connection = None
 
         window.set_connection(self._connection)
+        self._apply_show_all_interfaces()
         if self._connection is None:
             dashboard.set_empty_state(
                 "No hotspot is designated yet. Choose and confirm the phone hotspot "
                 "before starting a measurement."
             )
         self._refresh_connections()
+        if self._storage_warning:
+            window.set_error(
+                "Local storage is unavailable, so monitoring continues in memory "
+                f"and data will not persist after exit: {self._storage_warning}"
+            )
         window.present()
         self._check_alerts_on_startup()
         self._check_recovery()
+        if self._demo_mode:
+            self._start_demo_mode()
+
+    # -- test-only demo mode -------------------------------------------
+
+    def _ensure_demo_connection(self):
+        """Create and designate an in-memory demo hotspot for resource tests."""
+        assert self._repository is not None
+        now = self._clock.now_utc_iso()
+        from .domain.models import Connection
+
+        connection = Connection(
+            identity_key="demo:hotspot",
+            device_type="wifi",
+            display_name="Demo hotspot (test mode)",
+            interface_name="demo0",
+            first_seen_at_utc=now,
+            last_seen_at_utc=now,
+            created_at_utc=now,
+            updated_at_utc=now,
+        )
+        connection = self._repository.insert_connection(connection)
+        self._repository.set_designated_connection(connection.id)
+        return connection
+
+    def _start_demo_mode(self) -> None:
+        """Auto-start a session, then stop it after the requested seconds."""
+        self._on_start()
+        self._demo_stop_id = GLib.timeout_add_seconds(
+            self._demo_seconds, self._stop_demo_mode
+        )
+
+    def _stop_demo_mode(self) -> bool:
+        self._demo_stop_id = 0
+        if self._session_service is not None and self._session_service.is_active:
+            self._on_stop()
+        return GLib.SOURCE_REMOVE
 
     def do_shutdown(self) -> None:
+        if self._demo_stop_id:
+            GLib.source_remove(self._demo_stop_id)
+            self._demo_stop_id = 0
         self._stop_timer()
         self._stop_reconciliation()
         if (
@@ -166,11 +248,21 @@ class MobileDataMonitorApp(Gtk.Application):
 
     def _ensure_services(self) -> None:
         if self._repository is None:
-            self._repository = initialize_database()
+            if self._demo_mode:
+                from .services.repository import initialize_database
+
+                self._repository = initialize_database(":memory:")
+                self._storage_warning = None
+            else:
+                self._repository, self._storage_warning = (
+                    initialize_database_with_fallback()
+                )
             self._owns_repository = True
         if self._traffic_source is None:
-            self._traffic_source = TrafficSource(clock=self._clock)
-        if self._network_manager is None:
+            self._traffic_source = (
+                _DemoTrafficSource() if self._demo_mode else TrafficSource(clock=self._clock)
+            )
+        if self._network_manager is None and not self._demo_mode:
             self._network_manager = NetworkManagerAdapter(repository=self._repository)
             self._network_manager.watch(self._on_network_change)
         if self._notification_service is None:
@@ -279,14 +371,19 @@ class MobileDataMonitorApp(Gtk.Application):
             SETTING_DROP_DURATION_SECONDS, DEFAULT_DROP_DURATION_SECONDS
         )
         cycle = self._repository.get_usage_cycle()
+        show_all = self._repository.get_setting_value(
+            SETTING_SHOW_ALL_INTERFACES
+        ) == "1"
         dialog = SettingsDialog(
             self._window,
             threshold_percent=percent,
             duration_seconds=duration,
             start_day=cycle.start_day if cycle is not None else 1,
+            show_all_interfaces=show_all,
             on_save=self._save_detection_settings,
             on_recalibrate=self._recalibrate_baseline,
             on_reset_cycle=self._reset_cycle_usage,
+            on_delete_all_data=self._delete_all_local_data,
         )
         self._settings_dialog = dialog
         dialog.present()
@@ -301,7 +398,11 @@ class MobileDataMonitorApp(Gtk.Application):
             return default
 
     def _save_detection_settings(
-        self, threshold_percent: int, duration_seconds: int, start_day: int
+        self,
+        threshold_percent: int,
+        duration_seconds: int,
+        start_day: int,
+        show_all_interfaces: bool,
     ) -> None:
         if self._repository is None:
             return
@@ -312,6 +413,12 @@ class MobileDataMonitorApp(Gtk.Application):
         self._repository.set_setting(
             SETTING_DROP_DURATION_SECONDS, str(duration_seconds), now
         )
+        self._repository.set_setting(
+            SETTING_SHOW_ALL_INTERFACES,
+            "1" if show_all_interfaces else "0",
+            now,
+        )
+        self._apply_show_all_interfaces()
         if self._session_service is not None:
             self._session_service.configure_drop_detection(
                 threshold_percent, duration_seconds
@@ -321,6 +428,18 @@ class MobileDataMonitorApp(Gtk.Application):
                 self._session_service.set_cycle_start_day(start_day)
         if self._correlation is not None:
             self._correlation.refresh()
+
+    def _apply_show_all_interfaces(self) -> None:
+        """Propagate the advanced interface option without changing counting."""
+        if self._repository is None:
+            return
+        enabled = (
+            self._repository.get_setting_value(SETTING_SHOW_ALL_INTERFACES) == "1"
+        )
+        if self._dashboard is not None:
+            self._dashboard.set_show_all_interfaces(enabled)
+        if self._network_manager is not None:
+            self._network_manager.set_show_all_interfaces(enabled)
 
     def _recalibrate_baseline(self) -> None:
         if self._session_service is None:
@@ -337,6 +456,31 @@ class MobileDataMonitorApp(Gtk.Application):
         self._session_service.reset_cycle_usage()
         if self._correlation is not None:
             self._correlation.refresh()
+
+    def _delete_all_local_data(self) -> bool:
+        """Delete every local row after the user's explicit double confirmation."""
+        if self._repository is None:
+            return False
+        if self._session_service is not None and self._session_service.is_active:
+            if self._window is not None:
+                self._window.set_error(
+                    "Stop the active session before deleting all local data."
+                )
+            return False
+        self._repository.delete_all_data()
+        self._connection = None
+        if self._session_service is not None:
+            self._session_service.notify_statistics_changed()
+        if self._alert_service is not None:
+            self._alert_service.reset_usage_cache()
+            self._alert_service.clear_exceeded()
+        if self._window is not None:
+            self._window.set_connection(None)
+            self._window.set_error(None)
+        self._refresh_alerts()
+        if self._correlation is not None:
+            self._correlation.refresh()
+        return True
 
     def _refresh_connections(self) -> None:
         if self._window is None:
@@ -604,6 +748,65 @@ class MobileDataMonitorApp(Gtk.Application):
             Gtk.StyleContext.add_provider_for_display(
                 display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
+
+    def _show_database_error(self, error: DatabaseOpenError) -> None:
+        """Report an unreadable database and offer a confirmed fresh start."""
+        window = Gtk.ApplicationWindow(application=self, title=APP_NAME)
+        window.set_default_size(620, 260)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(24)
+        box.set_margin_bottom(24)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
+        heading = Gtk.Label(label="The local database could not be opened")
+        heading.set_xalign(0)
+        heading.add_css_class("view-title")
+        detail = Gtk.Label(label=str(error))
+        detail.set_xalign(0)
+        detail.set_wrap(True)
+        detail.add_css_class("error-label")
+        explanation = Gtk.Label(
+            label=(
+                "The existing file is left untouched. A fresh start moves it to a "
+                "backup name and creates a new database only after confirmation."
+            )
+        )
+        explanation.set_xalign(0)
+        explanation.set_wrap(True)
+        box.append(heading)
+        box.append(detail)
+        box.append(explanation)
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        actions.set_halign(Gtk.Align.END)
+        quit_button = Gtk.Button(label="Quit")
+        quit_button.connect("clicked", lambda _button: window.destroy())
+        actions.append(quit_button)
+        fresh_button = Gtk.Button(label="Start fresh (keep the old file)")
+        fresh_button.add_css_class("destructive-action")
+        fresh_button.connect(
+            "clicked", lambda _button: self._fresh_start_after_error(error, window)
+        )
+        actions.append(fresh_button)
+        box.append(actions)
+        window.set_child(box)
+        self._database_error_window = window
+        window.present()
+
+    def _fresh_start_after_error(
+        self, error: DatabaseOpenError, window: Gtk.Window
+    ) -> None:
+        try:
+            self._repository = start_fresh_database(error.path, confirmed=True)
+        except (DatabaseOpenError, FreshStartConfirmationRequired, OSError) as exc:
+            window.destroy()
+            self._database_error_window = None
+            self._show_fatal_error(exc)
+            return
+        self._owns_repository = True
+        self._storage_warning = None
+        window.destroy()
+        self._database_error_window = None
+        self.do_activate()
 
     def _show_fatal_error(self, error: Exception) -> None:
         window = Gtk.ApplicationWindow(application=self, title=APP_NAME)

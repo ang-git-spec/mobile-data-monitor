@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Mobile Data Monitor
+GenericName=Data Usage Monitor
+Comment=Measure this computer's data usage over a phone hotspot
+Exec=mobile-data-monitor
+Icon=io.github.mobiledatamonitor.MobileDataMonitor
+Terminal=false
+Categories=Network;Monitor;Utility;
+Keywords=network;data;usage;hotspot;wifi;
+StartupNotify=true
+StartupWMClass=io.github.mobiledatamonitor.MobileDataMonitor
+X-GNOME-UsesNotifications=true

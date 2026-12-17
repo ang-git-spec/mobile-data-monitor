@@ -77,14 +77,15 @@ def test_settings_dialog_values_save_recalibrate_and_reset(gtk) -> None:
         on_reset_cycle=lambda: resets.append(True),
         confirm_reset=lambda: confirmations.pop(0),
     )
-    assert dialog.values() == (40, 90, 5)
+    assert dialog.values() == (40, 90, 5, False)
 
     dialog.threshold_spin.set_value(60)
     dialog.duration_spin.set_value(180)
     dialog.start_day_spin.set_value(10)
-    assert dialog.values() == (60, 180, 10)
-    assert dialog.save() == (60, 180, 10)
-    assert saved == [(60, 180, 10)]
+    dialog.show_all_switch.set_active(True)
+    assert dialog.values() == (60, 180, 10, True)
+    assert dialog.save() == (60, 180, 10, True)
+    assert saved == [(60, 180, 10, True)]
 
     assert dialog.recalibrate() is True
     assert recalibrated == [True]

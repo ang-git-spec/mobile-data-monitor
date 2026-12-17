@@ -60,14 +60,17 @@ class PagedSessionModel(GObject.Object, Gio.ListModel):
         self._load_next_page()
 
     def do_get_item_type(self):
+        """Return the GObject type stored in this model."""
         return SessionRow
 
     def do_get_n_items(self) -> int:
+        """Return how many rows are currently materialized."""
         # Gio.ListModel exposes only the materialized pages. ``total_items`` carries the
         # SQL count so the UI can show progress and load the next bounded page.
         return len(self._rows)
 
     def do_get_item(self, position: int):
+        """Return the row at ``position``, or None when out of range."""
         if 0 <= position < len(self._rows):
             return self._rows[position]
         return None

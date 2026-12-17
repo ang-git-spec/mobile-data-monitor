@@ -77,17 +77,12 @@ def test_recovery_dialog_can_finalize(gtk) -> None:
     assert calls == ["finalize"]
 
 
-def test_main_window_presents_the_recovery_dialog(gtk) -> None:
-    from gi.repository import Gtk
-
+def test_main_window_presents_the_recovery_dialog(gtk, gtk_application) -> None:
     from mobile_data_monitor.ui.dashboard_view import DashboardView
     from mobile_data_monitor.ui.main_window import MainWindow
 
-    application = Gtk.Application(
-        application_id="io.github.mobiledatamonitor.RecoveryTest"
-    )
     window = MainWindow(
-        application,
+        gtk_application,
         DashboardView(),
         on_start=lambda: None,
         on_stop=lambda: None,

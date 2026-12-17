@@ -28,14 +28,17 @@ class RollingAverage:
         self._values: Deque[float] = deque(maxlen=size)
 
     def add(self, value: float) -> None:
+        """Append one non-negative value, evicting the oldest when full."""
         if value < 0:
             raise ValueError("rolling values must be non-negative")
         self._values.append(float(value))
 
     def clear(self) -> None:
+        """Discard every buffered value, for example after a discontinuity."""
         self._values.clear()
 
     def average(self) -> float:
+        """Return the mean of the buffered values, or zero when empty."""
         if not self._values:
             return 0.0
         return sum(self._values) / len(self._values)

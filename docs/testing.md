@@ -100,3 +100,18 @@ widget state rather than pixels. Without a display they are skipped unless
 `test_export_performance.py` seeds twelve months of sessions and samples and asserts that
 both full-history and filtered exports finish in under five seconds. The export streams
 rows through a bounded iterator and writes to a same-directory temporary file.
+
+## Traceability to critical behaviors
+
+| Area | Primary tests | What is asserted |
+|------|---------------|------------------|
+| Measurement accuracy | `test_measurement.py`, `test_session_service.py`, `test_measurement_accuracy.py` | byte deltas, rolling windows, ±2% totals/speeds over a continuous reference transfer |
+| Counter continuity | `test_counter_continuity.py`, `test_gap_kinds.py` | reset/wrap rebases without negative totals; `counter_reset` and `suspend` gaps persist with matching durations |
+| Migrations and schema | `test_migrations.py`, `test_repository.py`, `test_data_integrity.py` | version handling, backup-before-upgrade, constraints, cascades, cross-field integrity |
+| Recovery | `test_recovery.py`, `test_recovery_service.py`, `test_recovery_counters.py`, `test_recovery_and_outage_notifications.py` | interrupted detection, resume/finalize, 30-second bound, no double counting, one prompt per session |
+| Hotspot isolation | `test_connection_isolation.py`, `test_connection_outages.py`, `test_network_manager_contract.py`, `test_connection_identity.py` | only the designated interface is counted; outages pause and never switch; identity matching |
+| Speed-drop detection | `test_baseline.py`, `test_speed_drop_detection.py`, `test_drop_events.py`, `test_drop_link_quality.py`, `test_no_false_positive_long_run.py` | 10-minute warm-up, sustained-drop trigger, one event per degradation, link-quality context, no false positives |
+| Statistics and export | `test_statistics.py`, `test_statistics_refresh.py`, `test_period_boundary_samples.py`, `test_export_service.py`, `test_csv_export.py` | boundary attribution, refresh, filtered/full CSV semantics and atomicity |
+| Alerts | `test_alert_rules.py`, `test_alert_service.py`, `test_notifications.py`, `test_alert_defaults_and_designation.py` | threshold keys, once-per-period, disabled/no-rule silence, stable notification IDs |
+| Resource budgets | `test_resource_budget.py`, `test_statistics_performance.py`, `test_history_load_performance.py`, `test_history_pagination.py` | real-process RSS/CPU, sub-2-second queries and first page, bounded pagination |
+| Privacy | `test_offline_privacy.py`, `docs/privacy-audit.md` | no outbound sockets, no telemetry/update client, local adapters only |

@@ -267,6 +267,50 @@ def make_connection(connection_id: int | None = 1, **overrides: object) -> Conne
     return Connection(**values)
 
 
+def seed_session_history(
+    repository, count: int = 10_000, connection_id: int = 1
+) -> list[int]:
+    """Bulk-insert deterministic completed sessions and return ids oldest first."""
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    rows = []
+    for index in range(count):
+        started = base + timedelta(minutes=index)
+        ended = started + timedelta(minutes=10)
+        started_iso = format_utc(started)
+        ended_iso = format_utc(ended)
+        rows.append(
+            (
+                connection_id,
+                started_iso,
+                ended_iso,
+                600,
+                12_000_000,
+                2_400_000,
+                "completed",
+                0,
+                started_iso,
+                ended_iso,
+            )
+        )
+    repository.connection.executemany(
+        """
+        INSERT INTO sessions (
+            connection_id, started_at_utc, ended_at_utc, duration_seconds,
+            rx_bytes, tx_bytes, state, recovery_gap_seconds,
+            created_at_utc, updated_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        rows,
+    )
+    repository.connection.commit()
+    return [
+        int(row[0])
+        for row in repository.connection.execute(
+            "SELECT id FROM sessions ORDER BY id"
+        ).fetchall()
+    ]
+
+
 def make_session(connection_id: int = 1, **overrides: object):
     """Build a valid session; closed states receive an end timestamp by default."""
     from mobile_data_monitor.domain.models import Session
@@ -299,4 +343,5 @@ __all__ = [
     "FIXED_TS_LATER",
     "make_connection",
     "make_session",
+    "seed_session_history",
 ]

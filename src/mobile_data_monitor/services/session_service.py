@@ -160,6 +160,8 @@ class SessionService:
         self._drop_threshold_percent = DEFAULT_DROP_THRESHOLD_PERCENT
         self._drop_duration_seconds = DEFAULT_DROP_DURATION_SECONDS
         self._last_link_quality: int | None = None
+        self._active_rx_seconds = 0
+        self._active_tx_seconds = 0
 
     # -- change listeners ----------------------------------------------
 
@@ -432,6 +434,8 @@ class SessionService:
         self._last_eval_up_mbps = 0.0
         self._last_error = None
         self._last_link_quality = None
+        self._active_rx_seconds = 0
+        self._active_tx_seconds = 0
         self._initialize_drop_detection(stored_connection)
 
         self._persist_checkpoint(now_iso, now_boottime)
@@ -528,6 +532,8 @@ class SessionService:
         )
         self._last_error = None
         self._last_link_quality = None
+        self._active_rx_seconds = 0
+        self._active_tx_seconds = 0
         self._initialize_drop_detection(connection)
 
         self._persist_checkpoint(now_iso, now_boottime)
@@ -578,6 +584,7 @@ class SessionService:
                 )
                 self._record_gap_for_update(update, now_iso)
                 self._apply_update(update)
+                self._count_active_seconds(update)
                 self._persist_sample(now_iso, now_boottime, update)
 
         for direction in list(self._active_drop_events):
@@ -757,6 +764,7 @@ class SessionService:
         )
         self._record_gap_for_update(update, now_iso)
         self._apply_update(update)
+        self._count_active_seconds(update)
 
         if (
             self._last_sample_boottime is not None
@@ -886,6 +894,8 @@ class SessionService:
         self._last_sample_rx = self._tracker.rx_bytes_total
         self._last_sample_tx = self._tracker.tx_bytes_total
         self._evaluate_drop_detection(now_iso, update, interval)
+        self._active_rx_seconds = 0
+        self._active_tx_seconds = 0
 
     def _persist_checkpoint(self, now_iso: str, now_boottime: float) -> None:
         if self._tracker is None or self._session is None:
@@ -1028,15 +1038,25 @@ class SessionService:
             return
         connection_id = self._connection.id
         per_direction = {
-            "down": (update.rx_delta_bytes, update.eval_down_mbps),
-            "up": (update.tx_delta_bytes, update.eval_up_mbps),
+            "down": (
+                update.rx_delta_bytes,
+                update.eval_down_mbps,
+                self._active_rx_seconds,
+            ),
+            "up": (
+                update.tx_delta_bytes,
+                update.eval_up_mbps,
+                self._active_tx_seconds,
+            ),
         }
-        for direction, (delta_bytes, observed) in per_direction.items():
+        for direction, (delta_bytes, observed, active_seconds) in per_direction.items():
             estimator = self._baseline_estimators.get(direction)
             detector = self._drop_detectors.get(direction)
             if estimator is None or detector is None:
                 continue
-            active = delta_bytes > 0
+            # "Continuous active transfer" means the whole 60-second window
+            # carried traffic; a sparse window must never be judged as a drop.
+            active = delta_bytes > 0 and active_seconds >= interval
             evaluation = detector.observe(
                 observed,
                 estimator.estimate.mbps,
@@ -1167,6 +1187,14 @@ class SessionService:
         except (TypeError, ValueError):
             return None
         return quality if 0 <= quality <= 100 else None
+
+    def _count_active_seconds(self, update: MeasurementUpdate) -> None:
+        """Accumulate seconds with traffic so sparse windows are not judged."""
+        elapsed = max(0, int(round(update.elapsed_seconds)))
+        if update.rx_delta_bytes > 0:
+            self._active_rx_seconds += elapsed
+        if update.tx_delta_bytes > 0:
+            self._active_tx_seconds += elapsed
 
     def _baseline_value(self, direction: str) -> float | None:
         estimator = self._baseline_estimators.get(direction)

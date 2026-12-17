@@ -67,6 +67,39 @@ class ConnectionConfirmationRequired(RuntimeError):
     """Raised when merging a provisional or ambiguous identity needs the user."""
 
 
+class DatabaseOpenError(RuntimeError):
+    """The local database could not be opened without risking recoverable data."""
+
+    def __init__(
+        self, path: object, message: str, storage_unavailable: bool = False
+    ) -> None:
+        self.path = str(path)
+        self.storage_unavailable = storage_unavailable
+        super().__init__(message)
+
+
+class FreshStartConfirmationRequired(RuntimeError):
+    """A fresh database was requested without explicit user confirmation."""
+
+
+def _storage_unavailable(error: BaseException) -> bool:
+    """Classify errors that mean no writable storage rather than corruption."""
+    if isinstance(error, OSError):
+        return True
+    message = str(error).lower()
+    markers = (
+        "readonly",
+        "read-only",
+        "unable to open",
+        "disk i/o",
+        "disk is full",
+        "no space",
+        "permission denied",
+        "database is locked",
+    )
+    return any(marker in message for marker in markers)
+
+
 def normalize_nm_uuid(value: str | None) -> str | None:
     """Normalize a NetworkManager UUID to lowercase, or return None."""
     if value is None:
@@ -576,6 +609,28 @@ class Repository:
         row = self.connection.execute("SELECT COUNT(*) FROM sessions").fetchone()
         return int(row[0]) if row else 0
 
+    _SUMMARY_SELECT = """
+        SELECT
+            s.id, s.connection_id, s.started_at_utc, s.ended_at_utc,
+            s.duration_seconds, s.rx_bytes, s.tx_bytes, s.state,
+            s.recovery_gap_seconds,
+            c.display_name AS connection_name,
+            c.device_type AS connection_device_type,
+            COALESCE(g.gap_count, 0) AS gap_count,
+            COALESCE(d.drop_count, 0) AS drop_count
+        FROM sessions s
+        JOIN connections c ON c.id = s.connection_id
+        LEFT JOIN (
+            SELECT session_id, COUNT(*) AS gap_count
+            FROM session_gaps GROUP BY session_id
+        ) g ON g.session_id = s.id
+        LEFT JOIN (
+            SELECT session_id, COUNT(*) AS drop_count
+            FROM speed_drop_events GROUP BY session_id
+        ) d ON d.session_id = s.id
+    """
+    _SUMMARY_ORDER = " ORDER BY s.started_at_utc DESC, s.id DESC"
+
     def list_session_summaries(
         self, limit: int = 50, offset: int = 0
     ) -> list[SessionSummary]:
@@ -585,39 +640,41 @@ class Repository:
         if offset < 0:
             raise ValueError("offset must be non-negative")
         rows = self.connection.execute(
-            """
-            SELECT
-                s.id, s.connection_id, s.started_at_utc, s.ended_at_utc,
-                s.duration_seconds, s.rx_bytes, s.tx_bytes, s.state,
-                s.recovery_gap_seconds,
-                c.display_name AS connection_name,
-                c.device_type AS connection_device_type,
-                (SELECT COUNT(*) FROM session_gaps g
-                    WHERE g.session_id = s.id) AS gap_count,
-                (SELECT COUNT(*) FROM speed_drop_events d
-                    WHERE d.session_id = s.id) AS drop_count
-            FROM sessions s
-            JOIN connections c ON c.id = s.connection_id
-            ORDER BY s.started_at_utc DESC, s.id DESC
-            LIMIT ? OFFSET ?
-            """,
+            self._SUMMARY_SELECT + self._SUMMARY_ORDER + " LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
         return [_summary_from_row(row) for row in rows]
 
     def iter_session_summaries(self, page_size: int = 200):
-        """Yield every saved session summary in bounded reverse-chronological pages."""
+        """Yield every summary using keyset pages instead of growing offsets."""
         if page_size <= 0:
             raise ValueError("page_size must be positive")
-        offset = 0
+        last_started: str | None = None
+        last_id: int | None = None
         while True:
-            page = self.list_session_summaries(limit=page_size, offset=offset)
-            if not page:
+            if last_started is None:
+                rows = self.connection.execute(
+                    self._SUMMARY_SELECT + self._SUMMARY_ORDER + " LIMIT ?",
+                    (page_size,),
+                ).fetchall()
+            else:
+                rows = self.connection.execute(
+                    self._SUMMARY_SELECT
+                    + " WHERE (s.started_at_utc < ? OR"
+                    " (s.started_at_utc = ? AND s.id < ?))"
+                    + self._SUMMARY_ORDER
+                    + " LIMIT ?",
+                    (last_started, last_started, last_id, page_size),
+                ).fetchall()
+            if not rows:
                 return
-            yield from page
-            if len(page) < page_size:
+            for row in rows:
+                summary = _summary_from_row(row)
+                last_started = summary.started_at_utc
+                last_id = summary.id
+                yield summary
+            if len(rows) < page_size:
                 return
-            offset += len(page)
 
     def get_session_detail(self, session_id: int) -> SessionDetail | None:
         """Return a saved session with its connection, gaps, and drop events."""
@@ -1533,6 +1590,36 @@ class Repository:
 
     # -- hotspot designation ------------------------------------------
 
+    def delete_all_data(self) -> dict[str, int]:
+        """Delete every application row, keeping the schema and database file.
+
+        Sessions are removed before connections because of the RESTRICT foreign
+        key; child rows cascade. Nothing outside the database is touched.
+        """
+        tables = (
+            "alert_events",
+            "alert_rules",
+            "usage_cycles",
+            "speed_drop_events",
+            "speed_baselines",
+            "usage_samples",
+            "session_checkpoints",
+            "session_gaps",
+            "sessions",
+            "connections",
+            "app_settings",
+        )
+        deleted: dict[str, int] = {}
+        try:
+            for table in tables:
+                cursor = self.connection.execute(f"DELETE FROM {table}")
+                deleted[table] = cursor.rowcount
+            self.connection.commit()
+        except Exception:
+            self.connection.rollback()
+            raise
+        return deleted
+
     def set_designated_connection(self, connection_id: int) -> AppSetting:
         """Persist the user's explicit hotspot designation."""
         if self.get_connection(connection_id) is None:
@@ -1558,15 +1645,72 @@ class Repository:
 def initialize_database(
     path: str | os.PathLike[str] | None = None,
 ) -> Repository:
-    """Open the database, apply migrations, and return a repository."""
+    """Open the database, apply migrations, and return a repository.
+
+    A missing, unreadable, or corrupt database raises ``DatabaseOpenError`` and is
+    never overwritten or deleted here.
+    """
     target = default_database_path() if path is None else path
-    connection = open_connection(target)
+    try:
+        connection = open_connection(target)
+    except (sqlite3.Error, OSError) as exc:
+        raise DatabaseOpenError(
+            target,
+            f"could not open the local database at {target}: {exc}",
+            storage_unavailable=_storage_unavailable(exc),
+        ) from exc
     try:
         run_migrations(connection, None if _is_memory_path(target) else target)
-    except Exception:
+    except Exception as exc:
         connection.close()
-        raise
+        raise DatabaseOpenError(
+            target,
+            f"could not open the local database at {target}: {exc}",
+            storage_unavailable=_storage_unavailable(exc),
+        ) from exc
     return Repository(connection)
+
+
+def initialize_database_with_fallback(
+    path: str | os.PathLike[str] | None = None,
+) -> tuple[Repository, str | None]:
+    """Open the database, or continue in memory when storage is unavailable.
+
+    Corrupt or unreadable *data* still raises so recoverable history is never
+    discarded. A read-only or full data location returns an in-memory repository
+    plus a warning string so monitoring can continue without persisting.
+    """
+    try:
+        return initialize_database(path), None
+    except DatabaseOpenError as exc:
+        if not exc.storage_unavailable:
+            raise
+        memory = initialize_database(":memory:")
+        return memory, str(exc)
+
+
+def start_fresh_database(
+    path: str | os.PathLike[str], confirmed: bool = False
+) -> Repository:
+    """Move an unreadable database aside and create a new one after confirmation.
+
+    The old file (and any WAL/SHM sidecars) is preserved under an
+    ``.unreadable-<timestamp>`` name; nothing is ever deleted.
+    """
+    if not confirmed:
+        raise FreshStartConfirmationRequired(
+            "starting fresh discards the current database; explicit confirmation is required"
+        )
+    target = Path(path)
+    if target.exists():
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = target.with_name(f"{target.name}.unreadable-{timestamp}")
+        os.replace(target, backup)
+        for suffix in ("-wal", "-shm"):
+            sidecar = target.with_name(target.name + suffix)
+            if sidecar.exists():
+                os.replace(sidecar, backup.with_name(backup.name + suffix))
+    return initialize_database(target)
 
 
 # -- row mappers -------------------------------------------------------
