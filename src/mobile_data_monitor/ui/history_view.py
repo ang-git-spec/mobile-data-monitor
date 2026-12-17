@@ -17,14 +17,19 @@ from ..domain.models import PeriodStatistics, SessionDetail, SessionSummary  # n
 from ..domain.periods import (  # noqa: E402
     PERIOD_KIND_LABELS,
     PERIOD_KINDS,
+    DateTimeRange,
     Period,
     current_period,
+    parse_local_datetime,
 )
 from ..domain.units import (  # noqa: E402
+    DEFAULT_VOLUME_UNIT,
     format_duration,
     format_gb,
     format_local_timestamp,
     format_utc,
+    format_volume,
+    normalize_volume_unit,
     resolve_timezone,
 )
 from ..services.export_service import ExportCancelled, ExportService  # noqa: E402
@@ -51,13 +56,53 @@ class PagedSessionModel(GObject.Object, Gio.ListModel):
 
     __gtype_name__ = "MdmPagedSessionModel"
 
-    def __init__(self, repository, page_size: int = PAGE_SIZE) -> None:
+    def __init__(
+        self,
+        repository,
+        page_size: int = PAGE_SIZE,
+        connection_id: int | None = None,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+    ) -> None:
         super().__init__()
         self.repository = repository
         self.page_size = max(1, int(page_size))
+        self.connection_id = connection_id
+        self.start_at_utc = start_at_utc
+        self.end_at_utc = end_at_utc
         self._rows: list[SessionRow] = []
-        self._total = int(repository.count_sessions())
+        self._total = self._count()
         self._load_next_page()
+
+    def _count(self) -> int:
+        return int(
+            self.repository.count_sessions_filtered(
+                connection_id=self.connection_id,
+                start_at_utc=self.start_at_utc,
+                end_at_utc=self.end_at_utc,
+            )
+        )
+
+    def _page(self, limit: int, offset: int):
+        return self.repository.list_session_summaries_filtered(
+            limit=limit,
+            offset=offset,
+            connection_id=self.connection_id,
+            start_at_utc=self.start_at_utc,
+            end_at_utc=self.end_at_utc,
+        )
+
+    def apply_filters(
+        self,
+        connection_id: int | None = None,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+    ) -> None:
+        """Replace the connection/window filter and reload from SQL."""
+        self.connection_id = connection_id
+        self.start_at_utc = start_at_utc
+        self.end_at_utc = end_at_utc
+        self.reload()
 
     def do_get_item_type(self):
         """Return the GObject type stored in this model."""
@@ -88,9 +133,7 @@ class PagedSessionModel(GObject.Object, Gio.ListModel):
     def _load_next_page(self) -> int:
         if len(self._rows) >= self._total:
             return 0
-        page = self.repository.list_session_summaries(
-            limit=self.page_size, offset=len(self._rows)
-        )
+        page = self._page(limit=self.page_size, offset=len(self._rows))
         if not page:
             self._total = len(self._rows)
             return 0
@@ -111,10 +154,10 @@ class PagedSessionModel(GObject.Object, Gio.ListModel):
         return added
 
     def reload(self) -> None:
-        """Reset the model from SQL after creation, rename, or deletion."""
+        """Reset the model from SQL after creation, rename, deletion, or filtering."""
         old_loaded = len(self._rows)
         self._rows.clear()
-        self._total = int(self.repository.count_sessions())
+        self._total = self._count()
         self._load_next_page()
         self.items_changed(0, old_loaded, len(self._rows))
 
@@ -129,6 +172,7 @@ class HistoryView(Gtk.Box):
         *,
         timezone=None,
         now_provider: Callable[[], datetime | str] | None = None,
+        volume_unit: str = DEFAULT_VOLUME_UNIT,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.add_css_class("history-view")
@@ -142,6 +186,10 @@ class HistoryView(Gtk.Box):
             lambda: datetime.now(datetime_timezone.utc)
         )
         self._syncing_period_controls = False
+        self._syncing_filters = False
+        self._custom_range: DateTimeRange | None = None
+        self._connection_ids: list[int | None] = [None]
+        self.volume_unit = normalize_volume_unit(volume_unit)
         self._export_chooser = None
         self.export_service = ExportService(repository, tz=self._tz)
         self.current_period = current_period(
@@ -178,6 +226,7 @@ class HistoryView(Gtk.Box):
 
         self.model = PagedSessionModel(repository)
         self.model.connect("items-changed", lambda *_args: self._refresh_meta())
+        self._refresh_connection_choices()
         self.selection = Gtk.SingleSelection(model=self.model)
         self.selection.set_autoselect(False)
         self.selection.set_can_unselect(True)
@@ -271,6 +320,56 @@ class HistoryView(Gtk.Box):
         controls.append(self.today_button)
         box.append(controls)
 
+        connection_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        connection_label = Gtk.Label(label="Connection")
+        connection_label.set_xalign(0)
+        connection_row.append(connection_label)
+        self.connection_dropdown = Gtk.DropDown.new_from_strings(
+            ["All connections"]
+        )
+        self.connection_dropdown.set_hexpand(True)
+        self.connection_dropdown.connect(
+            "notify::selected", self._connection_changed
+        )
+        connection_row.append(self.connection_dropdown)
+        self.clear_filters_button = Gtk.Button(label="Clear filters")
+        self.clear_filters_button.connect(
+            "clicked", lambda _button: self.clear_filters()
+        )
+        connection_row.append(self.clear_filters_button)
+        box.append(connection_row)
+
+        range_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        from_label = Gtk.Label(label="From")
+        from_label.set_xalign(0)
+        range_row.append(from_label)
+        self.from_entry = Gtk.Entry()
+        self.from_entry.set_placeholder_text("YYYY-MM-DD HH:MM")
+        self.from_entry.set_width_chars(16)
+        self.from_entry.connect("activate", lambda _entry: self.apply_range())
+        range_row.append(self.from_entry)
+        to_label = Gtk.Label(label="To")
+        to_label.set_xalign(0)
+        range_row.append(to_label)
+        self.to_entry = Gtk.Entry()
+        self.to_entry.set_placeholder_text("YYYY-MM-DD HH:MM")
+        self.to_entry.set_width_chars(16)
+        self.to_entry.connect("activate", lambda _entry: self.apply_range())
+        range_row.append(self.to_entry)
+        self.apply_range_button = Gtk.Button(label="Apply range")
+        self.apply_range_button.connect(
+            "clicked", lambda _button: self.apply_range()
+        )
+        range_row.append(self.apply_range_button)
+        box.append(range_row)
+
+        self.filters_status_label = Gtk.Label(label="")
+        self.filters_status_label.set_xalign(0)
+        self.filters_status_label.set_wrap(True)
+        self.filters_status_label.add_css_class("error-label")
+        self.filters_status_label.set_visible(False)
+        box.append(self.filters_status_label)
+
         cards = Gtk.Grid(column_spacing=12, row_spacing=12)
         self.stats_values: dict[str, Gtk.Label] = {}
         card_specs = (
@@ -346,14 +445,13 @@ class HistoryView(Gtk.Box):
             box.append(label)
         list_item.set_child(box)
 
-    @staticmethod
-    def _bind_row(_factory, list_item: Gtk.ListItem) -> None:
+    def _bind_row(self, _factory, list_item: Gtk.ListItem) -> None:
         summary: SessionSummary = list_item.get_item().summary
         box = list_item.get_child()
         values = (
             format_local_timestamp(summary.started_at_utc),
             summary.connection_name,
-            format_gb(summary.total_bytes),
+            format_volume(summary.total_bytes, self.volume_unit),
             format_duration(summary.duration_seconds),
             summary.interruption_status,
         )
@@ -441,6 +539,7 @@ class HistoryView(Gtk.Box):
         # assertion, so detach focus first.
         if self.list_view.get_focus_child() is not None:
             self.list_view.set_focus_child(None)
+        self._refresh_connection_choices()
         self.model.reload()
         self._refresh_meta()
         self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
@@ -482,6 +581,16 @@ class HistoryView(Gtk.Box):
         """Select an explicit period and refresh the statistics cards."""
         self.current_period = period
         self._sync_period_controls()
+        if self._custom_range is not None:
+            self._custom_range = None
+            self._syncing_filters = True
+            try:
+                self.from_entry.set_text("")
+                self.to_entry.set_text("")
+            finally:
+                self._syncing_filters = False
+            self._show_filter_error(None)
+            self.model.apply_filters(self.selected_connection_id, None, None)
         self.refresh_statistics()
 
     def previous_period(self) -> Period:
@@ -504,15 +613,35 @@ class HistoryView(Gtk.Box):
         return self.current_period
 
     def refresh_statistics(self) -> PeriodStatistics:
-        """Recompute and render statistics for the selected period."""
-        stats = self.repository.period_statistics(
-            self.current_period, now_utc=self._now_utc()
-        )
+        """Recompute and render statistics for the period or custom range."""
+        connection_id = self.selected_connection_id
+        if self._custom_range is not None:
+            stats = self.repository.statistics_between(
+                self._custom_range.start_utc_iso,
+                self._custom_range.end_utc_iso,
+                connection_id=connection_id,
+                now_utc=self._now_utc(),
+                period_key="range",
+                kind="range",
+                label=self._custom_range.label,
+            )
+        else:
+            stats = self.repository.period_statistics(
+                self.current_period,
+                now_utc=self._now_utc(),
+                connection_id=connection_id,
+            )
         self.current_stats = stats
-        self.period_label.set_text(stats.label)
-        self.stats_values["downloaded"].set_text(format_gb(stats.rx_bytes))
-        self.stats_values["uploaded"].set_text(format_gb(stats.tx_bytes))
-        self.stats_values["total"].set_text(format_gb(stats.total_bytes))
+        self.period_label.set_text(stats.label or self.current_period.label)
+        self.stats_values["downloaded"].set_text(
+            format_volume(stats.rx_bytes, self.volume_unit)
+        )
+        self.stats_values["uploaded"].set_text(
+            format_volume(stats.tx_bytes, self.volume_unit)
+        )
+        self.stats_values["total"].set_text(
+            format_volume(stats.total_bytes, self.volume_unit)
+        )
         self.stats_values["sessions"].set_text(str(stats.session_count))
         self.stats_values["duration"].set_text(
             format_duration(stats.duration_seconds)
@@ -520,10 +649,120 @@ class HistoryView(Gtk.Box):
         self.stats_values["drops"].set_text(str(stats.drop_count))
         self.stats_empty_label.set_text(
             "No usage recorded in this period. Totals are zero; choose another "
-            "period or start a measurement."
+            "period, clear the filters, or start a measurement."
         )
         self.stats_empty_label.set_visible(stats.is_empty)
         return stats
+
+    # -- connection and date/time filters -----------------------------
+
+    @property
+    def selected_connection_id(self) -> int | None:
+        """Return the filtered connection identifier, or None for all."""
+        index = int(self.connection_dropdown.get_selected())
+        if 0 <= index < len(self._connection_ids):
+            return self._connection_ids[index]
+        return None
+
+    @property
+    def custom_range(self) -> DateTimeRange | None:
+        """Return the applied custom date/time range, if any."""
+        return self._custom_range
+
+    def _refresh_connection_choices(self) -> None:
+        selected = self.selected_connection_id
+        connections = self.repository.list_connections()
+        self._connection_ids = [None] + [
+            connection.id for connection in connections if connection.id is not None
+        ]
+        labels = ["All connections"] + [
+            connection.display_name
+            for connection in connections
+            if connection.id is not None
+        ]
+        self._syncing_filters = True
+        try:
+            self.connection_dropdown.set_model(Gtk.StringList.new(labels))
+            index = (
+                self._connection_ids.index(selected)
+                if selected in self._connection_ids
+                else 0
+            )
+            self.connection_dropdown.set_selected(index)
+        finally:
+            self._syncing_filters = False
+
+    def set_connection_filter(self, connection_id: int | None) -> bool:
+        """Select a connection filter by identifier and apply it."""
+        if connection_id not in self._connection_ids:
+            return False
+        self._syncing_filters = True
+        try:
+            self.connection_dropdown.set_selected(
+                self._connection_ids.index(connection_id)
+            )
+        finally:
+            self._syncing_filters = False
+        self._apply_filters()
+        return True
+
+    def _connection_changed(self, *_args) -> None:
+        if self._syncing_filters:
+            return
+        self._apply_filters()
+
+    def apply_range(self) -> DateTimeRange | None:
+        """Parse the From/To entries and apply them as a custom local range."""
+        try:
+            start = parse_local_datetime(self.from_entry.get_text(), self._tz)
+            end = parse_local_datetime(
+                self.to_entry.get_text(), self._tz, end_of_day=True
+            )
+            custom = DateTimeRange(start, end, self._tz)
+        except ValueError as exc:
+            self._show_filter_error(str(exc))
+            return None
+        if custom.is_empty:
+            self._show_filter_error("Enter a From or To date/time first.")
+            return None
+        self._custom_range = custom
+        self._show_filter_error(None)
+        self._apply_filters()
+        return custom
+
+    def clear_filters(self) -> None:
+        """Reset the connection, date, and time filters to their defaults."""
+        self._syncing_filters = True
+        try:
+            self.from_entry.set_text("")
+            self.to_entry.set_text("")
+            self.connection_dropdown.set_selected(0)
+        finally:
+            self._syncing_filters = False
+        self._custom_range = None
+        self._show_filter_error(None)
+        self._apply_filters()
+
+    def _apply_filters(self) -> None:
+        start = self._custom_range.start_utc_iso if self._custom_range else None
+        end = self._custom_range.end_utc_iso if self._custom_range else None
+        self.model.apply_filters(self.selected_connection_id, start, end)
+        self._refresh_meta()
+        self.refresh_statistics()
+
+    def _show_filter_error(self, message: str | None) -> None:
+        if message:
+            self.filters_status_label.set_text(message)
+            self.filters_status_label.set_visible(True)
+        else:
+            self.filters_status_label.set_visible(False)
+
+    def set_volume_unit(self, unit: str) -> None:
+        """Change the display unit for volume totals and history rows."""
+        self.volume_unit = normalize_volume_unit(unit)
+        self._refresh_meta()
+        self.model.reload()
+        self.refresh_statistics()
 
     def _on_service_changed(self) -> None:
         self.reload()
@@ -811,10 +1050,19 @@ class HistoryView(Gtk.Box):
         self.count_label.set_text(
             f"{total} saved session{'s' if total != 1 else ''}"
         )
-        self.empty_label.set_text(
-            "No sessions saved yet. Start a measurement on the Dashboard; completed "
-            "sessions appear here automatically, newest first."
+        filtered = (
+            self.selected_connection_id is not None or self._custom_range is not None
         )
+        if total == 0 and filtered:
+            self.empty_label.set_text(
+                "No sessions match the selected connection or date/time range. "
+                "Clear the filters to see all history."
+            )
+        else:
+            self.empty_label.set_text(
+                "No sessions saved yet. Start a measurement on the Dashboard; "
+                "completed sessions appear here automatically, newest first."
+            )
         self.empty_label.set_visible(total == 0)
         self.list_view.set_visible(total > 0)
         self.more_button.set_visible(loaded < total)

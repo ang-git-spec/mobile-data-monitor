@@ -609,6 +609,68 @@ class Repository:
         row = self.connection.execute("SELECT COUNT(*) FROM sessions").fetchone()
         return int(row[0]) if row else 0
 
+    @staticmethod
+    def _summary_filter(
+        connection_id: int | None = None,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+    ) -> tuple[str, list[object]]:
+        """Build the shared WHERE clause for filtered history rows."""
+        clauses: list[str] = []
+        parameters: list[object] = []
+        if connection_id is not None:
+            clauses.append("s.connection_id = ?")
+            parameters.append(int(connection_id))
+        if start_at_utc is not None:
+            # Sessions overlapping the window, not only those starting inside it.
+            clauses.append("(s.ended_at_utc IS NULL OR s.ended_at_utc > ?)")
+            parameters.append(start_at_utc)
+        if end_at_utc is not None:
+            clauses.append("s.started_at_utc < ?")
+            parameters.append(end_at_utc)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, parameters
+
+    def count_sessions_filtered(
+        self,
+        connection_id: int | None = None,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+    ) -> int:
+        """Count sessions matching a connection and/or overlap window."""
+        where, parameters = self._summary_filter(
+            connection_id, start_at_utc, end_at_utc
+        )
+        row = self.connection.execute(
+            f"SELECT COUNT(*) FROM sessions s{where}", parameters
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def list_session_summaries_filtered(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        connection_id: int | None = None,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+    ) -> list[SessionSummary]:
+        """Return filtered reverse-chronological history rows with bounded paging."""
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        if offset < 0:
+            raise ValueError("offset must be non-negative")
+        where, parameters = self._summary_filter(
+            connection_id, start_at_utc, end_at_utc
+        )
+        rows = self.connection.execute(
+            self._SUMMARY_SELECT
+            + where
+            + self._SUMMARY_ORDER
+            + " LIMIT ? OFFSET ?",
+            [*parameters, limit, offset],
+        ).fetchall()
+        return [_summary_from_row(row) for row in rows]
+
     _SUMMARY_SELECT = """
         SELECT
             s.id, s.connection_id, s.started_at_utc, s.ended_at_utc,
@@ -818,18 +880,41 @@ class Repository:
     def list_period_session_rows(
         self, period: Period, now_utc: str | None = None
     ) -> list[PeriodSessionRow]:
-        """Return period-attributed rows for sessions with an in-period sample.
+        """Return period-attributed rows for sessions with an in-period sample."""
+        return self.list_session_rows_between(
+            period.start_utc_iso, period.end_utc_iso, now_utc=now_utc
+        )
 
-        Usage values come from ``usage_samples`` deltas whose timestamps fall inside the
-        period. Duration is the session interval intersected with the period, excluding
-        only recovery-gap overlap; connection/suspend gaps remain counted. Suspected drops
-        are counted by ``started_at_utc`` inside the period.
+    def list_session_rows_between(
+        self,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+        connection_id: int | None = None,
+        now_utc: str | None = None,
+    ) -> list[PeriodSessionRow]:
+        """Return range-attributed rows for sessions with a sample in the window.
+
+        Usage values come from ``usage_samples`` deltas whose timestamps fall inside
+        the half-open UTC window. Duration is the session interval intersected with
+        the window, excluding only recovery-gap overlap; connection/suspend gaps
+        remain counted. Suspected drops are counted by ``started_at_utc`` inside the
+        window. An optional connection identifier narrows every value to one hotspot.
         """
-        start_iso = period.start_utc_iso
-        end_iso = period.end_utc_iso
+        clauses: list[str] = []
+        parameters: list[object] = []
+        if start_at_utc is not None:
+            clauses.append("us.sampled_at_utc >= ?")
+            parameters.append(start_at_utc)
+        if end_at_utc is not None:
+            clauses.append("us.sampled_at_utc < ?")
+            parameters.append(end_at_utc)
+        if connection_id is not None:
+            clauses.append("s.connection_id = ?")
+            parameters.append(int(connection_id))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         current_iso = now_utc or utc_now_iso()
         rows = self.connection.execute(
-            """
+            f"""
             SELECT
                 s.id AS session_id,
                 s.connection_id,
@@ -843,11 +928,11 @@ class Repository:
             FROM sessions s
             JOIN connections c ON c.id = s.connection_id
             JOIN usage_samples us ON us.session_id = s.id
-            WHERE us.sampled_at_utc >= ? AND us.sampled_at_utc < ?
+            {where}
             GROUP BY s.id
             ORDER BY s.started_at_utc DESC, s.id DESC
             """,
-            (start_iso, end_iso),
+            parameters,
         ).fetchall()
         if not rows:
             return []
@@ -872,6 +957,8 @@ class Repository:
                     (gap["started_at_utc"], gap["ended_at_utc"])
                 )
 
+        drop_start = start_at_utc or "0000-01-01T00:00:00Z"
+        drop_end = end_at_utc or "9999-12-31T23:59:59Z"
         drop_counts: dict[int, int] = {session_id: 0 for session_id in session_ids}
         for chunk in _chunked(session_ids, 900):
             placeholders = ",".join("?" for _ in chunk)
@@ -883,13 +970,21 @@ class Repository:
                   AND session_id IN ({placeholders})
                 GROUP BY session_id
                 """,
-                [start_iso, end_iso, *chunk],
+                [drop_start, drop_end, *chunk],
             ).fetchall()
             for drop in drop_rows:
                 drop_counts[int(drop["session_id"])] = int(drop["drop_count"])
 
-        period_start = period.start_utc
-        period_end = period.end_utc
+        period_start = (
+            parse_utc(start_at_utc)
+            if start_at_utc
+            else datetime.min.replace(tzinfo=timezone.utc)
+        )
+        period_end = (
+            parse_utc(end_at_utc)
+            if end_at_utc
+            else datetime.max.replace(tzinfo=timezone.utc)
+        )
         current = parse_utc(current_iso)
         result: list[PeriodSessionRow] = []
         for row in rows:
@@ -934,16 +1029,47 @@ class Repository:
         return result
 
     def period_statistics(
-        self, period: Period, now_utc: str | None = None
+        self,
+        period: Period,
+        now_utc: str | None = None,
+        connection_id: int | None = None,
     ) -> PeriodStatistics:
         """Return aggregated statistics for one local period."""
-        rows = tuple(self.list_period_session_rows(period, now_utc=now_utc))
-        return PeriodStatistics(
+        return self.statistics_between(
+            period.start_utc_iso,
+            period.end_utc_iso,
+            connection_id=connection_id,
+            now_utc=now_utc,
             period_key=period.key,
             kind=period.kind,
             label=period.label,
-            start_at_utc=period.start_utc_iso,
-            end_at_utc=period.end_utc_iso,
+        )
+
+    def statistics_between(
+        self,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+        connection_id: int | None = None,
+        now_utc: str | None = None,
+        period_key: str = "",
+        kind: str = "range",
+        label: str = "",
+    ) -> PeriodStatistics:
+        """Aggregate range-attributed statistics for a UTC window and connection."""
+        rows = tuple(
+            self.list_session_rows_between(
+                start_at_utc,
+                end_at_utc,
+                connection_id=connection_id,
+                now_utc=now_utc,
+            )
+        )
+        return PeriodStatistics(
+            period_key=period_key,
+            kind=kind,
+            label=label,
+            start_at_utc=start_at_utc or "",
+            end_at_utc=end_at_utc or "",
             rx_bytes=sum(row.rx_bytes for row in rows),
             tx_bytes=sum(row.tx_bytes for row in rows),
             session_count=len(rows),

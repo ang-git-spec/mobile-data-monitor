@@ -192,6 +192,115 @@ def _format_utc_seconds(value: datetime) -> str:
     )
 
 
+def parse_local_datetime(
+    value: str, tz: tzinfo | str | None = None, end_of_day: bool = False
+) -> datetime | None:
+    """Parse a local date or date-time entry.
+
+    Accepts ``YYYY-MM-DD``, ``YYYY-MM-DD HH:MM[:SS]``, and the same with a ``T``
+    separator. An explicit offset is converted to the requested zone. A date-only
+    value means local midnight, or the last second of the day with ``end_of_day``.
+    """
+    zone = resolve_timezone(tz)
+    text = value.strip() if isinstance(value, str) else ""
+    if not text:
+        return None
+    normalized = text.replace("T", " ")
+    day_only = len(normalized) == 10
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid local date/time {value!r}; use YYYY-MM-DD HH:MM"
+        ) from exc
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(zone).replace(tzinfo=None)
+    if day_only and end_of_day:
+        parsed = parsed.replace(hour=23, minute=59, second=59)
+    return parsed.replace(tzinfo=zone)
+
+
+@dataclass(frozen=True)
+class DateTimeRange:
+    """A local date/time window with half-open UTC boundaries.
+
+    ``start`` and ``end`` are inclusive local datetimes; either side may be open.
+    Naive values are interpreted as wall-clock time in ``tz``.
+    """
+
+    start: datetime | None = None
+    end: datetime | None = None
+    tz: tzinfo = field(default_factory=local_timezone, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        zone = resolve_timezone(self.tz)
+        object.__setattr__(self, "tz", zone)
+        for name in ("start", "end"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if not isinstance(value, datetime):
+                raise ValueError(f"{name} must be a datetime or None")
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=zone)
+            object.__setattr__(self, name, value)
+        if (
+            self.start is not None
+            and self.end is not None
+            and self.start > self.end
+        ):
+            raise ValueError("range start must not be after range end")
+
+    @property
+    def is_empty(self) -> bool:
+        """Return True when neither side is constrained."""
+        return self.start is None and self.end is None
+
+    @property
+    def start_utc(self) -> datetime | None:
+        """Return the inclusive start in UTC, if set."""
+        return self.start.astimezone(timezone.utc) if self.start else None
+
+    @property
+    def end_utc(self) -> datetime | None:
+        """Return the inclusive end in UTC, if set."""
+        return self.end.astimezone(timezone.utc) if self.end else None
+
+    @property
+    def start_utc_iso(self) -> str | None:
+        """Return the inclusive start as an ISO UTC string, if set."""
+        return _format_utc_seconds(self.start_utc) if self.start_utc else None
+
+    @property
+    def end_utc_iso(self) -> str | None:
+        """Return the inclusive end plus one second as an ISO UTC string."""
+        if self.end_utc is None:
+            return None
+        # Stored samples have second precision; make the user's end inclusive.
+        return _format_utc_seconds(self.end_utc + timedelta(seconds=1))
+
+    def contains(self, timestamp: str | datetime) -> bool:
+        """Return True when a timestamp is inside the inclusive local window."""
+        instant = parse_utc(timestamp) if isinstance(timestamp, str) else timestamp
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=timezone.utc)
+        instant = instant.astimezone(timezone.utc)
+        if self.start_utc is not None and instant < self.start_utc:
+            return False
+        if self.end_utc is not None and instant > self.end_utc:
+            return False
+        return True
+
+    @property
+    def label(self) -> str:
+        """Return a short human-readable local description."""
+        start = (
+            self.start.strftime("%Y-%m-%d %H:%M") if self.start else "beginning"
+        )
+        end = self.end.strftime("%Y-%m-%d %H:%M") if self.end else "now"
+        return f"{start} → {end}"
+
+
 def period_from_local_date(
     kind: str, day: date, tz: tzinfo | str | None = None
 ) -> Period:
@@ -226,6 +335,8 @@ __all__ = [
     "PERIOD_KINDS",
     "PERIOD_KIND_LABELS",
     "Period",
+    "DateTimeRange",
+    "parse_local_datetime",
     "normalize_period_start",
     "period_for",
     "period_from_local_date",

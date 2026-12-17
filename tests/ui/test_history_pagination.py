@@ -29,13 +29,13 @@ def test_history_pages_to_the_oldest_session_with_bounded_queries(
     ids = seed_session_history(repository, count=10_000, connection_id=connection.id)
 
     limits: list[int] = []
-    original = repository.list_session_summaries
+    original = repository.list_session_summaries_filtered
 
-    def recording(limit: int = 50, offset: int = 0):
+    def recording(limit: int = 50, offset: int = 0, **filters):
         limits.append(limit)
-        return original(limit=limit, offset=offset)
+        return original(limit=limit, offset=offset, **filters)
 
-    monkeypatch.setattr(repository, "list_session_summaries", recording)
+    monkeypatch.setattr(repository, "list_session_summaries_filtered", recording)
 
     view = HistoryView(repository)
     assert view.model.total_items == 10_000

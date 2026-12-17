@@ -144,7 +144,11 @@ class MobileDataMonitorApp(Gtk.Application):
             on_refresh=self._on_refresh_connections,
             on_settings=self._open_settings,
         )
-        history = HistoryView(self._repository, self._session_service)
+        history = HistoryView(
+            self._repository,
+            self._session_service,
+            volume_unit=self._display_units()[0],
+        )
         history.on_changed = self._refresh_after_history_change
         alerts = AlertsView(
             self._repository, self._alert_service, on_changed=self._refresh_alerts
@@ -443,6 +447,8 @@ class MobileDataMonitorApp(Gtk.Application):
         self._apply_show_all_interfaces()
         if self._dashboard is not None:
             self._dashboard.set_units(volume_unit, speed_unit)
+        if self._history is not None:
+            self._history.set_volume_unit(volume_unit)
         if self._session_service is not None:
             self._session_service.configure_drop_detection(
                 threshold_percent, duration_seconds
