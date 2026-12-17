@@ -56,6 +56,7 @@ DEVICE_TYPE_LOOPBACK = 32
 
 DEVICE_STATE_ACTIVATED = 100
 ACTIVE_STATE_ACTIVATED = 2
+_AVAILABLE_DEVICE_STATES = frozenset({40, 50, 60, 70, 80, 90, 100})
 
 WIFI_HOTSPOT_KEYWORDS = (
     "hotspot",
@@ -214,7 +215,10 @@ def map_device_state(value: object) -> str:
     if isinstance(value, bool):
         return "unknown"
     if isinstance(value, int):
-        if value == DEVICE_STATE_ACTIVATED:
+        # Connecting states (prepare/config/auth/ip-config/ip-check/secondaries)
+        # are not disconnections: blocking on them leaves the app stuck on
+        # "Paused - hotspot unavailable" while the hotspot is coming up.
+        if value in _AVAILABLE_DEVICE_STATES:
             return "available"
         if value in {20, 30, 110, 120}:
             return "unavailable"

@@ -205,12 +205,21 @@ class HistoryView(Gtk.Box):
         left.append(self.more_button)
 
         self.detail_box = self._build_detail_panel()
+        # A scrolled detail panel can shrink below its natural height, avoiding
+        # "Trying to measure GtkBox ... but it needs at least ..." warnings while
+        # the stack is resized or navigated.
+        detail_scroller = Gtk.ScrolledWindow()
+        detail_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        detail_scroller.set_child(self.detail_box)
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         paned.set_wide_handle(True)
         paned.set_start_child(left)
-        paned.set_end_child(self.detail_box)
+        paned.set_end_child(detail_scroller)
         paned.set_resize_start_child(True)
         paned.set_resize_end_child(False)
+        for setter in ("set_shrink_start_child", "set_shrink_end_child"):
+            if hasattr(paned, setter):
+                getattr(paned, setter)(True)
         paned.set_position(620)
         self.append(paned)
 
@@ -428,6 +437,10 @@ class HistoryView(Gtk.Box):
 
     def reload(self) -> None:
         """Reload paging metadata and statistics, preserving a clear empty state."""
+        # Removing rows while a descendant holds focus trips GTK's focus-child
+        # assertion, so detach focus first.
+        if self.list_view.get_focus_child() is not None:
+            self.list_view.set_focus_child(None)
         self.model.reload()
         self._refresh_meta()
         self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
@@ -563,9 +576,10 @@ class HistoryView(Gtk.Box):
             message_type=Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType.NONE,
             text="Replace existing file?",
-        )
-        dialog.format_secondary_text(
-            f"{target} already exists. Replacing it will overwrite the previous export."
+            secondary_text=(
+                f"{target} already exists. Replacing it will overwrite the previous "
+                "export."
+            ),
         )
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Replace", Gtk.ResponseType.OK)
@@ -762,11 +776,11 @@ class HistoryView(Gtk.Box):
             message_type=Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType.NONE,
             text="Delete this session?",
-        )
-        dialog.format_secondary_text(
-            f"{summary.connection_name} starting "
-            f"{format_local_timestamp(summary.started_at_utc)}. "
-            "It will be removed from history and all statistics."
+            secondary_text=(
+                f"{summary.connection_name} starting "
+                f"{format_local_timestamp(summary.started_at_utc)}. "
+                "It will be removed from history and all statistics."
+            ),
         )
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Delete", Gtk.ResponseType.OK)

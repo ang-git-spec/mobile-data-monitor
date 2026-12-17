@@ -306,6 +306,9 @@ class AlertsView(Gtk.Box):
 
     @staticmethod
     def _clear_list(list_box: Gtk.ListBox) -> None:
+        # Removing a focused row trips GTK's focus-child assertion.
+        if list_box.get_focus_child() is not None:
+            list_box.set_focus_child(None)
         child = list_box.get_first_child()
         while child is not None:
             next_child = child.get_next_sibling()

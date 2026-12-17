@@ -205,3 +205,88 @@ def test_default_route_change_warns_without_pausing_the_designated_hotspot(
     assert network_manager.is_default_route(fiber.id) is True
     assert network_manager.is_default_route(hotspot.id) is False
     assert source.interfaces_read == ["wlan0", "wlan0"]
+
+
+class _StateOnlyNetworkManager:
+    """NetworkManager double that exposes only a connection state string."""
+
+    def __init__(self, items) -> None:
+        self.items = list(items)
+
+    def list_connections(self):
+        return list(self.items)
+
+
+def test_unknown_device_state_does_not_block_counting(repository) -> None:
+    from types import SimpleNamespace
+
+    clock = FakeClock()
+    hotspot = repository.insert_connection(_hotspot())
+    source = FakeTrafficSource(
+        clock=clock,
+        counters_by_interface={"wlan0": (0, 0)},
+        steps_by_interface={"wlan0": (250_000, 125_000)},
+    )
+    item = SimpleNamespace(
+        identity_key=hotspot.identity_key,
+        interface_name="wlan0",
+        state="unknown",
+    )
+    service = SessionService(
+        repository,
+        source,
+        clock,
+        network_manager=_StateOnlyNetworkManager([item]),
+    )
+    service.start(hotspot)
+    clock.advance(1)
+    snapshot = service.tick()
+    # Only a genuinely unavailable/disconnected connection may pause counting.
+    assert snapshot.state == "monitoring"
+    assert snapshot.connection_available is True
+
+
+def test_switching_to_a_new_hotspot_persists_and_confirms_mid_session(
+    repository,
+) -> None:
+    clock = FakeClock()
+    first = repository.insert_connection(_hotspot())
+    eucalipto = repository.insert_connection(
+        make_connection(
+            id=None,
+            identity_key="uuid:44444444-4444-4444-4444-444444444444|ssid:eucalipto",
+            nm_uuid="44444444-4444-4444-4444-444444444444",
+            ssid="eucalipto",
+            bssid="AA:BB:CC:DD:EE:11",
+            interface_name="wlan0",
+            display_name="eucalipto",
+        )
+    )
+    source = FakeTrafficSource(
+        clock=clock,
+        counters_by_interface={"wlan0": (100_000, 50_000)},
+        steps_by_interface={"wlan0": (250_000, 125_000)},
+    )
+    service = SessionService(repository, source, clock)
+    started = service.start(first)
+    repository.set_designated_connection(first.id)
+    clock.advance(1)
+    service.tick()
+
+    paused = service.request_connection_change(eucalipto)
+    assert paused.state == "paused"
+    assert service.pending_connection_change.id == eucalipto.id
+
+    # Explicit confirmation switches the counted interface without mixing counters.
+    confirmed = service.confirm_connection_change(eucalipto)
+    assert confirmed.state == "monitoring"
+    assert confirmed.connection_id == eucalipto.id
+    repository.set_designated_connection(eucalipto.id)
+    assert repository.get_designated_connection().id == eucalipto.id
+    stored = repository.get_session(started.session_id)
+    assert stored.connection_id == eucalipto.id
+
+    clock.advance(1)
+    continued = service.tick()
+    assert continued.state == "monitoring"
+    assert continued.connection_available is True

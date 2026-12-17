@@ -70,6 +70,13 @@ def test_dbus_value_decoding_and_numeric_mapping() -> None:
     assert map_device_state(30) == "unavailable"
     assert map_device_state("activated") == "available"
     assert map_device_state(None) == "unknown"
+    # Connecting states are not disconnections; treating them as unavailable
+    # left the UI stuck on "Paused - hotspot unavailable".
+    for connecting in (40, 50, 60, 70, 80, 90):
+        assert map_device_state(connecting) == "available"
+    for disconnected in (20, 110, 120):
+        assert map_device_state(disconnected) == "unavailable"
+    assert map_device_state(0) == "unknown"
 
     assert is_excluded_device_type(1) is True
     assert is_excluded_device_type(2) is False

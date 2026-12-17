@@ -11,6 +11,8 @@ from mobile_data_monitor.constants import (
     SETTING_DROP_DURATION_SECONDS,
     SETTING_DROP_THRESHOLD_PERCENT,
     SETTING_SHOW_ALL_INTERFACES,
+    SETTING_SPEED_UNIT,
+    SETTING_VOLUME_UNIT,
     SETTING_WINDOW_HEIGHT,
     SETTING_WINDOW_WIDTH,
 )
@@ -41,6 +43,8 @@ def test_valid_persisted_values_are_parsed(repository) -> None:
     service.set_validated(SETTING_WINDOW_WIDTH, 1280, TS)
     service.set_validated(SETTING_WINDOW_HEIGHT, 720, TS)
     service.set_validated(SETTING_SHOW_ALL_INTERFACES, "1", TS)
+    service.set_validated(SETTING_VOLUME_UNIT, "MB", TS)
+    service.set_validated(SETTING_SPEED_UNIT, "kbps", TS)
 
     settings = service.validate_all()
     assert settings.designated_connection.id == connection.id
@@ -49,6 +53,9 @@ def test_valid_persisted_values_are_parsed(repository) -> None:
     assert settings.window_width == 1280
     assert settings.window_height == 720
     assert settings.show_all_interfaces is True
+    assert settings.volume_unit == "MB"
+    assert settings.speed_unit == "Kbps"
+    assert repository.get_setting_value(SETTING_SPEED_UNIT) == "Kbps"
 
 
 @pytest.mark.parametrize(
@@ -64,6 +71,8 @@ def test_valid_persisted_values_are_parsed(repository) -> None:
         (SETTING_WINDOW_WIDTH, "1023"),
         (SETTING_WINDOW_HEIGHT, "599"),
         (SETTING_SHOW_ALL_INTERFACES, "true"),
+        (SETTING_VOLUME_UNIT, "TB"),
+        (SETTING_SPEED_UNIT, "Gbps"),
     ],
 )
 def test_invalid_persisted_values_are_rejected_with_the_key(
@@ -85,6 +94,8 @@ def test_invalid_persisted_values_are_rejected_with_the_key(
         (SETTING_WINDOW_WIDTH, 800),
         (SETTING_WINDOW_HEIGHT, 480),
         (SETTING_SHOW_ALL_INTERFACES, "yes"),
+        (SETTING_VOLUME_UNIT, "TB"),
+        (SETTING_SPEED_UNIT, "Gbps"),
         ("unknown_setting", "1"),
     ],
 )

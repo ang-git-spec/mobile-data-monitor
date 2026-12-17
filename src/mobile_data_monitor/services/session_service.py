@@ -672,8 +672,11 @@ class SessionService:
                     return bool(checker(identifier))
             except Exception:  # pragma: no cover - defensive fake boundary
                 pass
+        # Only a genuinely disconnected/inactive connection blocks counting.
+        # "unknown" is optimistic here because a real counter read will pause the
+        # session anyway if the interface is actually gone.
         state = getattr(item, "state", "available")
-        return state not in {"unavailable", "unknown"}
+        return state != "unavailable"
 
     def _as_connection(self, item) -> Connection:
         if isinstance(item, Connection):

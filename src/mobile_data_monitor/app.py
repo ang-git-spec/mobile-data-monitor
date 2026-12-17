@@ -21,6 +21,8 @@ from .constants import (  # noqa: E402
     SETTING_DROP_DURATION_SECONDS,
     SETTING_DROP_THRESHOLD_PERCENT,
     SETTING_SHOW_ALL_INTERFACES,
+    SETTING_SPEED_UNIT,
+    SETTING_VOLUME_UNIT,
 )
 from .services.alert_service import AlertService  # noqa: E402
 from .services.clock import Clock, SystemClock  # noqa: E402
@@ -41,6 +43,12 @@ from .services.repository import (  # noqa: E402
 from .services.session_service import (  # noqa: E402
     SessionService,
     SessionServiceError,
+)
+from .domain.units import (  # noqa: E402
+    DEFAULT_SPEED_UNIT,
+    DEFAULT_VOLUME_UNIT,
+    normalize_speed_unit,
+    normalize_volume_unit,
 )
 from .services.traffic_source import CounterSample, TrafficSource  # noqa: E402
 from .ui.alerts_view import AlertsView  # noqa: E402
@@ -106,6 +114,7 @@ class MobileDataMonitorApp(Gtk.Application):
         self._timer_id = 0
         self._storage_warning: str | None = None
         self._database_error_window: Gtk.Window | None = None
+        self._pending_dialog: Gtk.MessageDialog | None = None
 
     # -- lifecycle -----------------------------------------------------
 
@@ -173,6 +182,8 @@ class MobileDataMonitorApp(Gtk.Application):
 
         window.set_connection(self._connection)
         self._apply_show_all_interfaces()
+        volume_unit, speed_unit = self._display_units()
+        dashboard.set_units(volume_unit, speed_unit)
         if self._connection is None:
             dashboard.set_empty_state(
                 "No hotspot is designated yet. Choose and confirm the phone hotspot "
@@ -374,12 +385,15 @@ class MobileDataMonitorApp(Gtk.Application):
         show_all = self._repository.get_setting_value(
             SETTING_SHOW_ALL_INTERFACES
         ) == "1"
+        volume_unit, speed_unit = self._display_units()
         dialog = SettingsDialog(
             self._window,
             threshold_percent=percent,
             duration_seconds=duration,
             start_day=cycle.start_day if cycle is not None else 1,
             show_all_interfaces=show_all,
+            volume_unit=volume_unit,
+            speed_unit=speed_unit,
             on_save=self._save_detection_settings,
             on_recalibrate=self._recalibrate_baseline,
             on_reset_cycle=self._reset_cycle_usage,
@@ -403,6 +417,8 @@ class MobileDataMonitorApp(Gtk.Application):
         duration_seconds: int,
         start_day: int,
         show_all_interfaces: bool,
+        volume_unit: str,
+        speed_unit: str,
     ) -> None:
         if self._repository is None:
             return
@@ -418,7 +434,15 @@ class MobileDataMonitorApp(Gtk.Application):
             "1" if show_all_interfaces else "0",
             now,
         )
+        self._repository.set_setting(
+            SETTING_VOLUME_UNIT, normalize_volume_unit(volume_unit), now
+        )
+        self._repository.set_setting(
+            SETTING_SPEED_UNIT, normalize_speed_unit(speed_unit), now
+        )
         self._apply_show_all_interfaces()
+        if self._dashboard is not None:
+            self._dashboard.set_units(volume_unit, speed_unit)
         if self._session_service is not None:
             self._session_service.configure_drop_detection(
                 threshold_percent, duration_seconds
@@ -428,6 +452,25 @@ class MobileDataMonitorApp(Gtk.Application):
                 self._session_service.set_cycle_start_day(start_day)
         if self._correlation is not None:
             self._correlation.refresh()
+
+    def _display_units(self) -> tuple[str, str]:
+        """Return persisted display units, falling back to the defaults."""
+        volume = DEFAULT_VOLUME_UNIT
+        speed = DEFAULT_SPEED_UNIT
+        if self._repository is not None:
+            try:
+                volume = normalize_volume_unit(
+                    self._repository.get_setting_value(SETTING_VOLUME_UNIT)
+                )
+            except ValueError:
+                volume = DEFAULT_VOLUME_UNIT
+            try:
+                speed = normalize_speed_unit(
+                    self._repository.get_setting_value(SETTING_SPEED_UNIT)
+                )
+            except ValueError:
+                speed = DEFAULT_SPEED_UNIT
+        return volume, speed
 
     def _apply_show_all_interfaces(self) -> None:
         """Propagate the advanced interface option without changing counting."""
@@ -571,17 +614,19 @@ class MobileDataMonitorApp(Gtk.Application):
             message_type=Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType.NONE,
             text="Change the monitored connection?",
-        )
-        dialog.format_secondary_text(
-            f"Counting is paused. Confirm that {connection.display_name} is the phone "
-            "hotspot; the change is recorded in this session's details."
+            secondary_text=(
+                f"Counting is paused. Confirm that {connection.display_name} is the "
+                "phone hotspot; the change is recorded in this session's details."
+            ),
         )
         dialog.add_button("Keep paused", Gtk.ResponseType.CANCEL)
         dialog.add_button("Confirm change", Gtk.ResponseType.OK)
         dialog.connect("response", self._mid_session_change_response, connection)
+        self._pending_dialog = dialog
         dialog.present()
 
     def _mid_session_change_response(self, dialog, response: int, connection) -> None:
+        self._pending_dialog = None
         dialog.destroy()
         if response != Gtk.ResponseType.OK or self._session_service is None:
             return
@@ -694,17 +739,19 @@ class MobileDataMonitorApp(Gtk.Application):
             message_type=Gtk.MessageType.WARNING,
             buttons=Gtk.ButtonsType.NONE,
             text="Monitoring will stop",
-        )
-        dialog.format_secondary_text(
-            "Closing the app stops the active measurement. The session is saved "
-            "before exit, so no completed totals are lost."
+            secondary_text=(
+                "Closing the app stops the active measurement. The session is saved "
+                "before exit, so no completed totals are lost."
+            ),
         )
         dialog.add_button("Keep monitoring", Gtk.ResponseType.CANCEL)
         dialog.add_button("Stop and close", Gtk.ResponseType.OK)
         dialog.connect("response", self._close_warning_response)
+        self._pending_dialog = dialog
         dialog.present()
 
     def _close_warning_response(self, dialog, response: int) -> None:
+        self._pending_dialog = None
         dialog.destroy()
         if response != Gtk.ResponseType.OK:
             return

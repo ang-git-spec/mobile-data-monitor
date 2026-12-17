@@ -9,7 +9,15 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
 from ..domain.baseline import DEFAULT_MIN_OBSERVATION_SECONDS  # noqa: E402
-from ..domain.units import format_duration, format_gb, format_mbps  # noqa: E402
+from ..domain.units import (  # noqa: E402
+    DEFAULT_SPEED_UNIT,
+    DEFAULT_VOLUME_UNIT,
+    format_duration,
+    format_speed,
+    format_volume,
+    normalize_speed_unit,
+    normalize_volume_unit,
+)
 from ..services.network_manager import ConnectionInfo  # noqa: E402
 from ..services.session_service import LiveSnapshot  # noqa: E402
 from .widgets import ConnectionSelector  # noqa: E402
@@ -33,6 +41,9 @@ class DashboardView(Gtk.Box):
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.add_css_class("dashboard")
+        self.volume_unit = DEFAULT_VOLUME_UNIT
+        self.speed_unit = DEFAULT_SPEED_UNIT
+        self._last_snapshot = None
 
         self.connection_label = Gtk.Label(label="No hotspot designated")
         self.connection_label.set_xalign(0)
@@ -114,11 +125,11 @@ class DashboardView(Gtk.Box):
         self.upload_speed_value = self._metric(grid, "Upload speed", 1, 1)
         self.duration_value = self._metric(grid, "Session duration", 2, 1)
 
-        self.downloaded_value.set_text(format_gb(0))
-        self.uploaded_value.set_text(format_gb(0))
-        self.total_value.set_text(format_gb(0))
-        self.download_speed_value.set_text(format_mbps(0))
-        self.upload_speed_value.set_text(format_mbps(0))
+        self.downloaded_value.set_text(format_volume(0, self.volume_unit))
+        self.uploaded_value.set_text(format_volume(0, self.volume_unit))
+        self.total_value.set_text(format_volume(0, self.volume_unit))
+        self.download_speed_value.set_text(format_speed(0, self.speed_unit))
+        self.upload_speed_value.set_text(format_speed(0, self.speed_unit))
         self.duration_value.set_text(format_duration(0))
 
     @staticmethod
@@ -212,14 +223,39 @@ class DashboardView(Gtk.Box):
         """Hide the dashboard error label."""
         self.error_label.set_visible(False)
 
+    def set_units(
+        self, volume_unit: str | None = None, speed_unit: str | None = None
+    ) -> None:
+        """Select display units and re-render the last snapshot.
+
+        Only presentation changes: stored values remain bytes and decimal Mbps.
+        """
+        if volume_unit is not None:
+            self.volume_unit = normalize_volume_unit(volume_unit)
+        if speed_unit is not None:
+            self.speed_unit = normalize_speed_unit(speed_unit)
+        if self._last_snapshot is not None:
+            self.update_from_snapshot(self._last_snapshot)
+
     def update_from_snapshot(self, snapshot: LiveSnapshot) -> None:
-        """Render one immutable live snapshot."""
+        """Render one immutable live snapshot in the selected units."""
+        self._last_snapshot = snapshot
         self.state_label.set_text(_STATE_LABELS.get(snapshot.state, snapshot.state.title()))
-        self.downloaded_value.set_text(format_gb(snapshot.rx_bytes))
-        self.uploaded_value.set_text(format_gb(snapshot.tx_bytes))
-        self.total_value.set_text(format_gb(snapshot.total_bytes))
-        self.download_speed_value.set_text(format_mbps(snapshot.down_mbps))
-        self.upload_speed_value.set_text(format_mbps(snapshot.up_mbps))
+        self.downloaded_value.set_text(
+            format_volume(snapshot.rx_bytes, self.volume_unit)
+        )
+        self.uploaded_value.set_text(
+            format_volume(snapshot.tx_bytes, self.volume_unit)
+        )
+        self.total_value.set_text(
+            format_volume(snapshot.total_bytes, self.volume_unit)
+        )
+        self.download_speed_value.set_text(
+            format_speed(snapshot.down_mbps, self.speed_unit)
+        )
+        self.upload_speed_value.set_text(
+            format_speed(snapshot.up_mbps, self.speed_unit)
+        )
         self.duration_value.set_text(format_duration(snapshot.duration_seconds))
 
         if snapshot.connection_name:
@@ -261,13 +297,13 @@ class DashboardView(Gtk.Box):
             )
         else:
             up = (
-                format_mbps(snapshot.baseline_up_mbps)
+                format_speed(snapshot.baseline_up_mbps, self.speed_unit)
                 if snapshot.baseline_up_mbps is not None
                 else "not established"
             )
             self.baseline_label.set_text(
-                f"Baseline: {format_mbps(snapshot.baseline_down_mbps)} down · "
-                f"{up} up · {snapshot.baseline_sample_count} samples"
+                f"Baseline: {format_speed(snapshot.baseline_down_mbps, self.speed_unit)} "
+                f"down · {up} up · {snapshot.baseline_sample_count} samples"
             )
         self.link_quality_label.set_text(
             "Link quality: unavailable"

@@ -49,6 +49,41 @@ def test_dashboard_shows_baseline_warmup_drop_state_and_link_quality(gtk) -> Non
     assert view.suspected_label.get_visible() is False
 
 
+def test_dashboard_units_are_user_selectable_and_rerender(gtk) -> None:
+    from mobile_data_monitor.ui.dashboard_view import DashboardView
+
+    view = DashboardView()
+    view.update_from_snapshot(
+        LiveSnapshot(
+            state="monitoring",
+            rx_bytes=1_500_000_000,
+            tx_bytes=500_000_000,
+            down_mbps=12.5,
+            up_mbps=1.25,
+        )
+    )
+    assert view.downloaded_value.get_text() == "1.500 GB"
+    assert view.uploaded_value.get_text() == "0.500 GB"
+    assert view.total_value.get_text() == "2.000 GB"
+    assert view.download_speed_value.get_text() == "12.50 Mbps"
+    assert view.upload_speed_value.get_text() == "1.25 Mbps"
+
+    view.set_units("MB", "Kbps")
+    assert view.downloaded_value.get_text() == "1500.000 MB"
+    assert view.uploaded_value.get_text() == "500.000 MB"
+    assert view.total_value.get_text() == "2000.000 MB"
+    assert view.download_speed_value.get_text() == "12500.00 Kbps"
+    assert view.upload_speed_value.get_text() == "1250.00 Kbps"
+
+    view.set_units("KB", "Mbps")
+    assert view.downloaded_value.get_text() == "1500000.000 KB"
+    assert view.download_speed_value.get_text() == "12.50 Mbps"
+
+    with pytest.raises(ValueError):
+        view.set_units("TB", None)
+    assert view.volume_unit == "KB"
+
+
 def test_dashboard_settings_button_invokes_callback(gtk) -> None:
     from mobile_data_monitor.ui.dashboard_view import DashboardView
 
@@ -77,15 +112,17 @@ def test_settings_dialog_values_save_recalibrate_and_reset(gtk) -> None:
         on_reset_cycle=lambda: resets.append(True),
         confirm_reset=lambda: confirmations.pop(0),
     )
-    assert dialog.values() == (40, 90, 5, False)
+    assert dialog.values() == (40, 90, 5, False, "GB", "Mbps")
 
     dialog.threshold_spin.set_value(60)
     dialog.duration_spin.set_value(180)
     dialog.start_day_spin.set_value(10)
     dialog.show_all_switch.set_active(True)
-    assert dialog.values() == (60, 180, 10, True)
-    assert dialog.save() == (60, 180, 10, True)
-    assert saved == [(60, 180, 10, True)]
+    dialog.volume_dropdown.set_selected(1)  # MB
+    dialog.speed_dropdown.set_selected(1)  # Kbps
+    assert dialog.values() == (60, 180, 10, True, "MB", "Kbps")
+    assert dialog.save() == (60, 180, 10, True, "MB", "Kbps")
+    assert saved == [(60, 180, 10, True, "MB", "Kbps")]
 
     assert dialog.recalibrate() is True
     assert recalibrated == [True]

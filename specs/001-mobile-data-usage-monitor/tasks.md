@@ -367,6 +367,16 @@ Single-project desktop layout from `plan.md`: `src/mobile_data_monitor/`, `tests
 
 ---
 
+## Live-Host Follow-Up Fixes
+
+**Purpose**: Issues observed during manual testing on a real hotspot, plus persisted display-unit preferences. Newest tasks are appended after the planned phases.
+
+- [X] T160 [US3] Replace the GTK 3-only `Gtk.MessageDialog.format_secondary_text` with the GTK 4 `secondary_text` property in `app.py` and `history_view.py`; verify the mid-session connection-change, close, overwrite, and delete dialogs construct.
+- [X] T161 [US3] Treat NetworkManager connecting states and unknown states as not-disconnected so an active hotspot is recognized as available; only genuinely unavailable/disconnected states pause counting.
+- [X] T162 [US3] Persist a newly designated hotspot and confirm mid-session switches without mixing counters (the `eucalipto` scenario).
+- [X] T163 [US4/US8] Add persisted user-selectable volume (`GB`/`MB`/`KB`) and speed (`Mbps`/`Kbps`) display units across the dashboard, settings dialog, and app settings, defaulting to the previous behavior.
+- [X] T164 [US3/US4] Add regression tests for GTK 4 dialog compatibility, layout/focus warnings, unknown-state availability, designation persistence, and unit formatting/persistence.
+
 ## Dependencies & Execution Order
 
 ### Phase Dependencies

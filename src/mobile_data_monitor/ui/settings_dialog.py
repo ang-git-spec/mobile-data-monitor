@@ -19,6 +19,14 @@ from ..constants import (  # noqa: E402
     DEFAULT_DROP_DURATION_SECONDS,
     DEFAULT_DROP_THRESHOLD_PERCENT,
 )
+from ..domain.units import (  # noqa: E402
+    DEFAULT_SPEED_UNIT,
+    DEFAULT_VOLUME_UNIT,
+    SPEED_UNITS,
+    VOLUME_UNITS,
+    normalize_speed_unit,
+    normalize_volume_unit,
+)
 
 
 class SettingsDialog(Gtk.Window):
@@ -32,7 +40,9 @@ class SettingsDialog(Gtk.Window):
         duration_seconds: int = DEFAULT_DROP_DURATION_SECONDS,
         start_day: int = 1,
         show_all_interfaces: bool = False,
-        on_save: Callable[[int, int, int, bool], None] | None = None,
+        volume_unit: str = DEFAULT_VOLUME_UNIT,
+        speed_unit: str = DEFAULT_SPEED_UNIT,
+        on_save: Callable[[int, int, int, bool, str, str], None] | None = None,
         on_recalibrate: Callable[[], None] | None = None,
         on_reset_cycle: Callable[[], None] | None = None,
         confirm_reset: Callable[[], bool] | None = None,
@@ -105,6 +115,24 @@ class SettingsDialog(Gtk.Window):
         show_all_warning.add_css_class("warning-label")
         box.append(show_all_warning)
 
+        volume_label = Gtk.Label(label="Volume display unit")
+        volume_label.set_xalign(0)
+        self.volume_dropdown = Gtk.DropDown.new_from_strings(list(VOLUME_UNITS))
+        self.volume_dropdown.set_selected(
+            VOLUME_UNITS.index(normalize_volume_unit(volume_unit))
+        )
+        grid.attach(volume_label, 0, 4, 1, 1)
+        grid.attach(self.volume_dropdown, 1, 4, 1, 1)
+
+        speed_label = Gtk.Label(label="Speed display unit")
+        speed_label.set_xalign(0)
+        self.speed_dropdown = Gtk.DropDown.new_from_strings(list(SPEED_UNITS))
+        self.speed_dropdown.set_selected(
+            SPEED_UNITS.index(normalize_speed_unit(speed_unit))
+        )
+        grid.attach(speed_label, 0, 5, 1, 1)
+        grid.attach(self.speed_dropdown, 1, 5, 1, 1)
+
         hint = Gtk.Label(
             label=(
                 "For months shorter than the chosen day the cycle boundary clamps "
@@ -167,16 +195,18 @@ class SettingsDialog(Gtk.Window):
 
         self.set_child(box)
 
-    def values(self) -> tuple[int, int, int, bool]:
-        """Return threshold, duration, start day, and show-all interfaces."""
+    def values(self) -> tuple[int, int, int, bool, str, str]:
+        """Return detection settings plus show-all and display units."""
         return (
             int(self.threshold_spin.get_value()),
             int(self.duration_spin.get_value()),
             int(self.start_day_spin.get_value()),
             self.show_all_switch.get_active(),
+            VOLUME_UNITS[self.volume_dropdown.get_selected()],
+            SPEED_UNITS[self.speed_dropdown.get_selected()],
         )
 
-    def save(self) -> tuple[int, int, int, bool]:
+    def save(self) -> tuple[int, int, int, bool, str, str]:
         """Invoke the save callback with the editor values and close."""
         values = self.values()
         if self.on_save is not None:

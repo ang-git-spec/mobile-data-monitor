@@ -39,6 +39,8 @@ SETTING_DROP_DURATION_SECONDS = "drop_duration_seconds"
 SETTING_WINDOW_WIDTH = "window_width"
 SETTING_WINDOW_HEIGHT = "window_height"
 SETTING_SHOW_ALL_INTERFACES = "show_all_interfaces"
+SETTING_VOLUME_UNIT = "volume_unit"
+SETTING_SPEED_UNIT = "speed_unit"
 
 KNOWN_SETTING_KEYS = frozenset(
     {
@@ -48,6 +50,8 @@ KNOWN_SETTING_KEYS = frozenset(
         SETTING_WINDOW_WIDTH,
         SETTING_WINDOW_HEIGHT,
         SETTING_SHOW_ALL_INTERFACES,
+        SETTING_VOLUME_UNIT,
+        SETTING_SPEED_UNIT,
     }
 )
 
@@ -94,6 +98,8 @@ __all__ = [
     "SETTING_WINDOW_WIDTH",
     "SETTING_WINDOW_HEIGHT",
     "SETTING_SHOW_ALL_INTERFACES",
+    "SETTING_VOLUME_UNIT",
+    "SETTING_SPEED_UNIT",
     "KNOWN_SETTING_KEYS",
     "xdg_data_home",
     "default_data_dir",

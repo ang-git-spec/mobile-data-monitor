@@ -15,6 +15,53 @@ DECIMAL_GB_BYTES = 1_000_000_000
 BITS_PER_BYTE = 8
 DECIMAL_MBPS_BITS = 1_000_000
 
+VOLUME_UNITS: tuple[str, ...] = ("GB", "MB", "KB")
+SPEED_UNITS: tuple[str, ...] = ("Mbps", "Kbps")
+DEFAULT_VOLUME_UNIT = "GB"
+DEFAULT_SPEED_UNIT = "Mbps"
+_VOLUME_DIVISORS = {"GB": 1_000_000_000, "MB": 1_000_000, "KB": 1_000}
+
+
+def normalize_volume_unit(value: str | None) -> str:
+    """Return a supported volume unit, defaulting to decimal GB."""
+    if value is None:
+        return DEFAULT_VOLUME_UNIT
+    text = str(value).strip().upper()
+    if text not in VOLUME_UNITS:
+        raise ValueError(f"volume unit must be one of {VOLUME_UNITS}, got {value!r}")
+    return text
+
+
+def normalize_speed_unit(value: str | None) -> str:
+    """Return a supported speed unit, defaulting to decimal Mbps."""
+    if value is None:
+        return DEFAULT_SPEED_UNIT
+    text = str(value).strip()
+    for unit in SPEED_UNITS:
+        if text.lower() == unit.lower():
+            return unit
+    raise ValueError(f"speed unit must be one of {SPEED_UNITS}, got {value!r}")
+
+
+def format_volume(byte_count: int, unit: str = DEFAULT_VOLUME_UNIT, decimals: int = 3) -> str:
+    """Format bytes in the selected decimal unit with a unit label."""
+    if byte_count < 0:
+        raise ValueError("byte_count must be non-negative")
+    selected = normalize_volume_unit(unit)
+    value = byte_count / _VOLUME_DIVISORS[selected]
+    return f"{value:.{decimals}f} {selected}"
+
+
+def format_speed(
+    mbps: float, unit: str = DEFAULT_SPEED_UNIT, decimals: int = 2
+) -> str:
+    """Format a decimal-Mbps speed in the selected speed unit."""
+    if mbps < 0:
+        raise ValueError("mbps must be non-negative")
+    selected = normalize_speed_unit(unit)
+    value = mbps if selected == "Mbps" else mbps * 1000
+    return f"{value:.{decimals}f} {selected}"
+
 
 def bytes_to_gb(byte_count: int) -> float:
     """Convert bytes to decimal gigabytes."""
@@ -224,6 +271,14 @@ __all__ = [
     "DECIMAL_GB_BYTES",
     "BITS_PER_BYTE",
     "DECIMAL_MBPS_BITS",
+    "VOLUME_UNITS",
+    "SPEED_UNITS",
+    "DEFAULT_VOLUME_UNIT",
+    "DEFAULT_SPEED_UNIT",
+    "normalize_volume_unit",
+    "normalize_speed_unit",
+    "format_volume",
+    "format_speed",
     "bytes_to_gb",
     "gb_to_bytes",
     "bytes_per_second_to_mbps",

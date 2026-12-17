@@ -18,10 +18,18 @@ from ..constants import (
     SETTING_DROP_DURATION_SECONDS,
     SETTING_DROP_THRESHOLD_PERCENT,
     SETTING_SHOW_ALL_INTERFACES,
+    SETTING_SPEED_UNIT,
+    SETTING_VOLUME_UNIT,
     SETTING_WINDOW_HEIGHT,
     SETTING_WINDOW_WIDTH,
 )
 from ..domain.models import Connection
+from ..domain.units import (
+    DEFAULT_SPEED_UNIT,
+    DEFAULT_VOLUME_UNIT,
+    normalize_speed_unit,
+    normalize_volume_unit,
+)
 from .repository import Repository
 
 
@@ -45,6 +53,8 @@ class ValidatedSettings:
     window_width: int = DEFAULT_WINDOW_WIDTH
     window_height: int = DEFAULT_WINDOW_HEIGHT
     show_all_interfaces: bool = False
+    volume_unit: str = DEFAULT_VOLUME_UNIT
+    speed_unit: str = DEFAULT_SPEED_UNIT
     values: dict[str, str] = field(default_factory=dict)
 
 
@@ -96,6 +106,8 @@ class SettingsService:
             SETTING_WINDOW_WIDTH,
             SETTING_WINDOW_HEIGHT,
             SETTING_SHOW_ALL_INTERFACES,
+            SETTING_VOLUME_UNIT,
+            SETTING_SPEED_UNIT,
         ):
             value = self._raw(key)
             if value is not None:
@@ -136,6 +148,18 @@ class SettingsService:
             raise SettingsValidationError(
                 SETTING_SHOW_ALL_INTERFACES, show_all_raw, "must be '0' or '1'"
             )
+        volume_unit = self._unit(
+            SETTING_VOLUME_UNIT,
+            raw.get(SETTING_VOLUME_UNIT),
+            normalize_volume_unit,
+            DEFAULT_VOLUME_UNIT,
+        )
+        speed_unit = self._unit(
+            SETTING_SPEED_UNIT,
+            raw.get(SETTING_SPEED_UNIT),
+            normalize_speed_unit,
+            DEFAULT_SPEED_UNIT,
+        )
         values.update(raw)
         return ValidatedSettings(
             designated_connection=connection,
@@ -144,8 +168,19 @@ class SettingsService:
             window_width=width,
             window_height=height,
             show_all_interfaces=show_all_raw == "1",
+            volume_unit=volume_unit,
+            speed_unit=speed_unit,
             values=values,
         )
+
+    @staticmethod
+    def _unit(key: str, raw: str | None, normalizer, default: str) -> str:
+        if raw is None:
+            return default
+        try:
+            return normalizer(raw)
+        except ValueError as exc:
+            raise SettingsValidationError(key, raw, str(exc)) from exc
 
     def set_validated(self, key: str, value: object, updated_at_utc: str | None = None):
         """Validate and persist one setting, rejecting values outside its range."""
@@ -168,6 +203,16 @@ class SettingsService:
             text = str(value)
             if text not in {"0", "1"}:
                 raise SettingsValidationError(key, value, "must be '0' or '1'")
+        elif key == SETTING_VOLUME_UNIT:
+            try:
+                text = normalize_volume_unit(str(value))
+            except ValueError as exc:
+                raise SettingsValidationError(key, value, str(exc)) from exc
+        elif key == SETTING_SPEED_UNIT:
+            try:
+                text = normalize_speed_unit(str(value))
+            except ValueError as exc:
+                raise SettingsValidationError(key, value, str(exc)) from exc
         else:
             raise SettingsValidationError(key, value, "unknown setting")
         return self.repository.set_setting(key, text, updated_at_utc)
