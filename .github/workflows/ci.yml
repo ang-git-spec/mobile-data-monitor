@@ -14,6 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
+    env:
+      # Xvfb has no accessibility bus; without this GTK logs a Gtk-WARNING that
+      # would obscure real layout/focus warnings.
+      GTK_A11Y: none
+      # No GPU under Xvfb: the software GL/Vulkan stack inflates RSS far beyond
+      # the application's own memory use. Cairo is a supported GTK renderer and
+      # keeps the 200 MB budget measuring the app rather than the driver.
+      GSK_RENDERER: cairo
+
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4

@@ -109,6 +109,10 @@ def _run_harness() -> subprocess.CompletedProcess:
     env["PYTHONPATH"] = os.pathsep.join(
         [str(PROJECT_ROOT / "src"), str(PROJECT_ROOT / "tests" / "fixtures")]
     )
+    # A headless X server has no accessibility bus, so GTK would log an
+    # unrelated Gtk-WARNING. Disabling accessibility keeps the assertion focused
+    # on layout and focus warnings (the ones this test exists to catch).
+    env.setdefault("GTK_A11Y", "none")
     return subprocess.run(
         [sys.executable, "-c", HARNESS],
         cwd=str(PROJECT_ROOT),
