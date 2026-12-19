@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from mobile_data_monitor.constants import SCHEMA_VERSION
 from mobile_data_monitor.services.migrations import (
     MIGRATIONS,
     MigrationError,
@@ -88,7 +89,7 @@ def test_fresh_database_reaches_version_one(tmp_path: Path) -> None:
     path = tmp_path / "data" / "db.sqlite3"
     repository = initialize_database(path)
     try:
-        assert user_version(repository.connection) == 1
+        assert user_version(repository.connection) == SCHEMA_VERSION
         assert {
             "connections",
             "app_settings",
@@ -134,13 +135,13 @@ def test_database_directory_and_file_modes(tmp_path: Path) -> None:
 def test_reopening_database_is_idempotent(tmp_path: Path) -> None:
     path = tmp_path / "db.sqlite3"
     first = open_connection(path)
-    assert run_migrations(first, path) == 1
+    assert run_migrations(first, path) == SCHEMA_VERSION
     first.close()
 
     second = open_connection(path)
     try:
-        assert run_migrations(second, path) == 1
-        assert user_version(second) == 1
+        assert run_migrations(second, path) == SCHEMA_VERSION
+        assert user_version(second) == SCHEMA_VERSION
     finally:
         second.close()
 
@@ -174,16 +175,14 @@ def test_failed_migration_rolls_back_and_preserves_version(tmp_path: Path) -> No
     path = tmp_path / "rollback.sqlite3"
     connection = open_connection(path)
     run_migrations(connection, path)
-    broken_catalog = {
-        1: MIGRATIONS[1],
-        2: (
-            "CREATE TABLE will_roll_back (id INTEGER)",
-            "CREATE TABLE definitely_broken (",
-        ),
-    }
+    broken_catalog = dict(MIGRATIONS)
+    broken_catalog[SCHEMA_VERSION + 1] = (
+        "CREATE TABLE will_roll_back (id INTEGER)",
+        "CREATE TABLE definitely_broken (",
+    )
     with pytest.raises(MigrationError):
         run_migrations(connection, path, migrations=broken_catalog)
-    assert user_version(connection) == 1
+    assert user_version(connection) == SCHEMA_VERSION
     assert "will_roll_back" not in _table_names(connection)
     connection.close()
 
@@ -331,4 +330,36 @@ def test_usage_sample_uniqueness_and_link_quality_range(tmp_path: Path) -> None:
         connection.execute(insert, (session_id, TS, 80))
     with pytest.raises(sqlite3.IntegrityError):
         connection.execute(insert, (session_id, TS2, 101))
+    connection.close()
+
+
+def test_upgrade_from_version_one_defaults_existing_alert_rules_to_total(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "upgrade.sqlite3"
+    connection = open_connection(path)
+    run_migrations(
+        connection,
+        path,
+        migrations={1: MIGRATIONS[1]},
+        target_version=1,
+    )
+    assert user_version(connection) == 1
+    connection.execute(
+        """
+        INSERT INTO alert_rules (threshold_bytes, period, created_at_utc, updated_at_utc)
+        VALUES (1000, 'day', ?, ?)
+        """,
+        (TS, TS),
+    )
+    connection.commit()
+
+    run_migrations(connection, path)
+    assert user_version(connection) == SCHEMA_VERSION
+    row = connection.execute(
+        "SELECT metric, enabled, threshold_bytes FROM alert_rules"
+    ).fetchone()
+    assert row["metric"] == "total"
+    assert row["enabled"] == 1
+    assert row["threshold_bytes"] == 1000
     connection.close()

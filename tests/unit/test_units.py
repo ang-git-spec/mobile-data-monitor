@@ -118,3 +118,33 @@ def test_speed_units_scale_from_decimal_mbps() -> None:
         normalize_speed_unit("Gbps")
     with pytest.raises(ValueError):
         format_speed(-1)
+
+
+def test_bytes_in_unit_returns_numeric_values_for_each_unit() -> None:
+    from mobile_data_monitor.domain.units import bytes_in_unit
+
+    assert bytes_in_unit(1_500_000_000) == 1.5
+    assert bytes_in_unit(1_500_000_000, "GB") == 1.5
+    assert bytes_in_unit(1_500_000_000, "MB") == 1500.0
+    assert bytes_in_unit(1_500_000_000, "KB") == 1_500_000.0
+    with pytest.raises(ValueError):
+        bytes_in_unit(-1)
+    with pytest.raises(ValueError):
+        bytes_in_unit(1, "TB")
+
+
+def test_unit_to_bytes_inverts_bytes_in_unit() -> None:
+    from mobile_data_monitor.domain.units import bytes_in_unit, unit_to_bytes
+
+    for unit in ("GB", "MB", "KB"):
+        for value in (0.5, 1, 2.5, 123.456):
+            assert bytes_in_unit(unit_to_bytes(value, unit), unit) == pytest.approx(
+                value
+            )
+    assert unit_to_bytes(2.5, "GB") == 2_500_000_000
+    assert unit_to_bytes(500, "MB") == 500_000_000
+    assert unit_to_bytes(250, "KB") == 250_000
+    with pytest.raises(ValueError):
+        unit_to_bytes(-1)
+    with pytest.raises(ValueError):
+        unit_to_bytes(1, "TB")

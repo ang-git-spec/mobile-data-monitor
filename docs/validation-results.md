@@ -15,8 +15,8 @@
 
 | Command | Result |
 |---------|--------|
-| `.venv/bin/python -m pytest -q` | **304 passed**, 36 warnings in 93.63 s |
-| `.venv/bin/python -m pytest -q tests/ui` | **30 passed**, 36 warnings in 1.14 s |
+| `.venv/bin/python -m pytest -q` | **366 passed**, 37 warnings in 96.23 s |
+| `.venv/bin/python -m pytest -q tests/ui` | **58 passed**, 37 warnings in 3.55 s |
 
 No test requires root, NetworkManager, a real hotspot, or a physical phone. The warnings are
 PyGObject/asyncio deprecations from the system packages.
@@ -112,3 +112,17 @@ Result: **41 passed** in 90.92 s. No gate was skipped or weakened.
 | T133 | BLOCKED | Requires real Ubuntu desktop hardware, NetworkManager, and a phone hotspot. |
 
 Everything else in Phase 12–13 was implemented and verified in this environment.
+
+## Phase 14 convergence evidence (T165–T170)
+
+| Task | Source | Evidence |
+|------|--------|----------|
+| T165 | FR-012 | `ConnectionSelector.designation_warning_label` warns that non-hotspot traffic may be counted for any designation, and the no-designation start error repeats it. Covered by `tests/ui/test_connection_selector.py` and `test_connection_warning.py`. |
+| T166 | FR-017 | Host-scope copy states that only this computer's own traffic on the designated interface is measured and that other devices sharing the hotspot are out of scope. Asserted in `tests/ui/test_connection_selector.py`; repeated in the README. |
+| T167 | Application Settings | Window width/height are validated through `SettingsService` (minimum 1024×600), applied at startup, and saved on close/shutdown. Covered by `tests/ui/test_designation_and_units.py`. |
+| T168 | SC-007 | **LibreOffice Calc and GNOME Numeric are not installed** in this environment, and no third-party parser (pandas/openpyxl) is available. The exported CSV (GB/MB/KB, quoted comma and non-ASCII names) was therefore validated with Python's standard `csv` reader in the Excel dialect plus `csv.Sniffer` dialect/header detection, BOM, field-count, numeric, formula-safety, and cross-unit checks in `tests/integration/test_csv_spreadsheet_compatibility.py`. A GUI spreadsheet check remains outstanding on a desktop that has one. |
+| T169 | FR-033 | `contracts/csv-export.md` now documents `downloaded/uploaded/total` `_gb`/`_mb`/`_kb` headers, the configured-unit semantics (GB default), the `range:<from>_<to>` period key, and filter behavior. |
+| T170 | US8/AC6, FR-048 | History drop details show timestamp, direction, observed vs baseline speed, signal (or "unavailable"), cycle usage in the active unit, and suspected status. Covered by `tests/ui/test_history_view.py`. |
+
+Screenshots for the README were rendered from the real widgets with the application
+stylesheet by `scripts/capture_screenshots.py` into `docs/screenshots/`.

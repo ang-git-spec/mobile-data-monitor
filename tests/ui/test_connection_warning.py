@@ -46,6 +46,7 @@ def test_start_without_designation_warns_and_creates_no_session(
 
         assert dashboard.error_label.get_visible() is True
         assert "No hotspot is designated" in dashboard.error_label.get_text()
+        assert "non-hotspot traffic may be counted" in dashboard.error_label.get_text()
         assert app._session_service.is_active is False
         assert repository.count_sessions() == 0
         assert repository.get_open_session() is None

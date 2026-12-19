@@ -7,6 +7,8 @@ import io
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from fakes import make_connection, make_session
 
 from mobile_data_monitor.domain.units import bytes_to_gb
@@ -131,3 +133,50 @@ def test_default_filename_uses_local_export_start_time() -> None:
         service.default_filename("2026-12-14T21:23:55Z")
         == "mobile-data-monitor-sessions-20261214-162355.csv"
     )
+
+
+def test_csv_headers_follow_the_selected_volume_unit() -> None:
+    from mobile_data_monitor.services.export_service import CSV_HEADERS, csv_headers
+
+    assert csv_headers() == CSV_HEADERS
+    assert csv_headers("GB") == CSV_HEADERS
+    megabytes = csv_headers("MB")
+    assert megabytes[7:10] == ("downloaded_mb", "uploaded_mb", "total_mb")
+    assert megabytes[:7] == CSV_HEADERS[:7]
+    assert megabytes[10:] == CSV_HEADERS[10:]
+    kilobytes = csv_headers("kb")
+    assert kilobytes[7:10] == ("downloaded_kb", "uploaded_kb", "total_kb")
+    with pytest.raises(ValueError):
+        csv_headers("TB")
+
+
+def test_export_in_megabytes_uses_matching_headers_and_values(
+    repository, tmp_path
+) -> None:
+    connection = repository.insert_connection(make_connection(id=None))
+    repository.insert_session(
+        make_session(
+            id=None,
+            connection_id=connection.id,
+            state="completed",
+            started_at_utc="2026-12-14T16:00:00Z",
+            ended_at_utc="2026-12-14T16:10:00Z",
+            created_at_utc="2026-12-14T16:00:00Z",
+            updated_at_utc="2026-12-14T16:10:00Z",
+            duration_seconds=600,
+            rx_bytes=1_234_000_000,
+            tx_bytes=56_000_000,
+        )
+    )
+    destination = tmp_path / "megabytes.csv"
+    service = ExportService(repository, tz=TZ, volume_unit="MB")
+    service.export(destination)
+    rows = list(csv.reader(io.StringIO(destination.read_text(encoding="utf-8-sig"))))
+    assert rows[0][7:10] == ["downloaded_mb", "uploaded_mb", "total_mb"]
+    row = dict(zip(rows[0], rows[1]))
+    assert row["downloaded_mb"] == "1234.000"
+    assert row["uploaded_mb"] == "56.000"
+    assert row["total_mb"] == "1290.000"
+
+    service.set_volume_unit("KB")
+    assert service.volume_unit == "KB"

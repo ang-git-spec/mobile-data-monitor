@@ -173,3 +173,18 @@ def test_notify_adapter_maps_session_kinds_to_stable_ids() -> None:
         kind="connection_changed",
     )
     assert application.ids()[-1] == "connection_changed-2"
+
+
+def test_usage_alert_body_names_the_selected_metric() -> None:
+    application = FakeApplication()
+    service = NotificationService(application=application)
+
+    download = _rule(period="day")
+    download.metric = "download"
+    service.usage_alert(download, "day:2026-12-14", 5_500_000_000)
+    assert service.sent[-1]["body"] == "You reached 5.0 GB downloaded for today."
+
+    upload = _rule(rule_id=8, period="week")
+    upload.metric = "upload"
+    service.usage_alert(upload, "week:2026-W51", 5_500_000_000)
+    assert service.sent[-1]["body"] == "You reached 5.0 GB uploaded for this week."

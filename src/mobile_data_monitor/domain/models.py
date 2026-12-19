@@ -16,6 +16,7 @@ OPEN_SESSION_STATES: Final = frozenset({"active", "interrupted"})
 VALID_GAP_KINDS: Final = frozenset({"recovery", "connection", "suspend", "counter_reset"})
 VALID_DIRECTIONS: Final = frozenset({"down", "up"})
 VALID_ALERT_PERIODS: Final = frozenset({"session", "day", "week", "month"})
+VALID_ALERT_METRICS: Final = frozenset({"total", "download", "upload"})
 VALID_DROP_STATUSES: Final = frozenset({"suspected"})
 
 
@@ -148,6 +149,11 @@ class Session:
         """Return downloaded plus uploaded bytes."""
         return self.rx_bytes + self.tx_bytes
 
+    @property
+    def session_label(self) -> str:
+        """Return the user-facing session identifier."""
+        return f"Session #{self.id}"
+
 
 @dataclass
 class SessionGap:
@@ -196,6 +202,11 @@ class SessionSummary:
     def total_bytes(self) -> int:
         """Return downloaded plus uploaded bytes."""
         return self.rx_bytes + self.tx_bytes
+
+    @property
+    def session_label(self) -> str:
+        """Return the user-facing session identifier."""
+        return f"Session #{self.id}"
 
     @property
     def is_open(self) -> bool:
@@ -468,10 +479,12 @@ class AlertRule:
     enabled: int = 1
     last_notified_period_key: str | None = None
     id: int | None = None
+    metric: str = "total"
 
     def __post_init__(self) -> None:
         self.threshold_bytes = _require_positive_int(self.threshold_bytes, "threshold_bytes")
         self.period = _require_enum(self.period, VALID_ALERT_PERIODS, "period")
+        self.metric = _require_enum(self.metric, VALID_ALERT_METRICS, "metric")
         if self.enabled not in (0, 1):
             raise ValueError("enabled must be 0 or 1")
         self.created_at_utc = _require_text(self.created_at_utc, "created_at_utc")
@@ -520,6 +533,7 @@ __all__ = [
     "VALID_GAP_KINDS",
     "VALID_DIRECTIONS",
     "VALID_ALERT_PERIODS",
+    "VALID_ALERT_METRICS",
     "VALID_DROP_STATUSES",
     "Connection",
     "Session",

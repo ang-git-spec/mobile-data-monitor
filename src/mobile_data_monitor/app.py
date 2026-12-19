@@ -23,6 +23,10 @@ from .constants import (  # noqa: E402
     SETTING_SHOW_ALL_INTERFACES,
     SETTING_SPEED_UNIT,
     SETTING_VOLUME_UNIT,
+    SETTING_WINDOW_HEIGHT,
+    SETTING_WINDOW_WIDTH,
+    DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH,
 )
 from .services.alert_service import AlertService  # noqa: E402
 from .services.clock import Clock, SystemClock  # noqa: E402
@@ -31,6 +35,10 @@ from .services.recovery_service import RecoveryError, RecoveryService  # noqa: E
 from .services.network_manager import (  # noqa: E402
     ConnectionInfo,
     NetworkManagerAdapter,
+)
+from .services.settings_service import (  # noqa: E402
+    SettingsService,
+    SettingsValidationError,
 )
 from .services.repository import (  # noqa: E402
     ConnectionConfirmationRequired,
@@ -43,6 +51,10 @@ from .services.repository import (  # noqa: E402
 from .services.session_service import (  # noqa: E402
     SessionService,
     SessionServiceError,
+)
+from .domain.alert_rules import (  # noqa: E402
+    alert_banner_message,
+    format_alert_amount,
 )
 from .domain.units import (  # noqa: E402
     DEFAULT_SPEED_UNIT,
@@ -150,13 +162,18 @@ class MobileDataMonitorApp(Gtk.Application):
             volume_unit=self._display_units()[0],
         )
         history.on_changed = self._refresh_after_history_change
+        volume_unit, _speed_unit = self._display_units()
         alerts = AlertsView(
-            self._repository, self._alert_service, on_changed=self._refresh_alerts
+            self._repository,
+            self._alert_service,
+            on_changed=self._refresh_alerts,
+            volume_unit=volume_unit,
         )
         correlation = CorrelationView(
             self._repository,
             self._session_service,
             now_provider=self._clock.wall_time,
+            volume_unit=volume_unit,
         )
         window = MainWindow(
             self,
@@ -184,6 +201,8 @@ class MobileDataMonitorApp(Gtk.Application):
             window.set_error(f"Could not read the hotspot designation: {exc}")
             self._connection = None
 
+        width, height = self._window_size()
+        window.set_default_size(width, height)
         window.set_connection(self._connection)
         self._apply_show_all_interfaces()
         volume_unit, speed_unit = self._display_units()
@@ -241,6 +260,7 @@ class MobileDataMonitorApp(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def do_shutdown(self) -> None:
+        self._persist_window_size()
         if self._demo_stop_id:
             GLib.source_remove(self._demo_stop_id)
             self._demo_stop_id = 0
@@ -367,6 +387,23 @@ class MobileDataMonitorApp(Gtk.Application):
         if self._alerts is not None:
             self._alerts.refresh()
 
+    def _show_fired_alerts(self, events) -> None:
+        """Show a prominent in-app banner for rules that just fired."""
+        if self._window is None or self._repository is None:
+            return
+        messages = []
+        for event in events:
+            rule = self._repository.get_alert_rule(event.rule_id)
+            if rule is None:
+                messages.append(
+                    f"Rule #{event.rule_id} · "
+                    f"{format_alert_amount(event.usage_bytes)} · "
+                    f"{event.period_key}"
+                )
+            else:
+                messages.append(alert_banner_message(rule, event))
+        self._window.show_alert_banner(messages)
+
     def _on_drop_event(self, _event) -> None:
         """Refresh correlation and alerts when a suspected drop is recorded."""
         if self._correlation is not None:
@@ -449,6 +486,10 @@ class MobileDataMonitorApp(Gtk.Application):
             self._dashboard.set_units(volume_unit, speed_unit)
         if self._history is not None:
             self._history.set_volume_unit(volume_unit)
+        if self._alerts is not None:
+            self._alerts.set_volume_unit(volume_unit)
+        if self._correlation is not None:
+            self._correlation.set_volume_unit(volume_unit)
         if self._session_service is not None:
             self._session_service.configure_drop_detection(
                 threshold_percent, duration_seconds
@@ -458,6 +499,46 @@ class MobileDataMonitorApp(Gtk.Application):
                 self._session_service.set_cycle_start_day(start_day)
         if self._correlation is not None:
             self._correlation.refresh()
+
+    def _window_size(self) -> tuple[int, int]:
+        """Return validated persisted window dimensions or the defaults."""
+        if self._repository is None:
+            return DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT
+        try:
+            settings = SettingsService(self._repository).validate_all()
+        except SettingsValidationError:
+            return DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT
+        return settings.window_width, settings.window_height
+
+    def _persist_window_size(
+        self, width: int | None = None, height: int | None = None
+    ) -> bool:
+        """Save the current (or supplied) window size for the next launch."""
+        if self._repository is None:
+            return False
+        if width is None or height is None:
+            if self._window is None:
+                return False
+            width = width if width is not None else self._window.get_width()
+            height = height if height is not None else self._window.get_height()
+        if width <= 0 or height <= 0:
+            return False
+        now = self._clock.now_utc_iso()
+        service = SettingsService(self._repository)
+        try:
+            service.set_validated(
+                SETTING_WINDOW_WIDTH,
+                max(int(width), DEFAULT_WINDOW_WIDTH),
+                now,
+            )
+            service.set_validated(
+                SETTING_WINDOW_HEIGHT,
+                max(int(height), DEFAULT_WINDOW_HEIGHT),
+                now,
+            )
+        except SettingsValidationError:
+            return False
+        return True
 
     def _display_units(self) -> tuple[str, str]:
         """Return persisted display units, falling back to the defaults."""
@@ -668,7 +749,9 @@ class MobileDataMonitorApp(Gtk.Application):
         if self._connection is None:
             self._window.set_error(
                 "No hotspot is designated. Explicitly choose the phone hotspot first; "
-                "the application never selects a connection automatically."
+                "the application never selects a connection automatically. If you "
+                "designate a connection that is not the hotspot, its non-hotspot "
+                "traffic may be counted."
             )
             return
         try:
@@ -716,6 +799,7 @@ class MobileDataMonitorApp(Gtk.Application):
             fired = self._alert_service.evaluate()
             if fired:
                 self._refresh_alerts()
+                self._show_fired_alerts(fired)
         if not self._session_service.is_active:
             self._timer_id = 0
             self._stop_reconciliation()
@@ -723,6 +807,7 @@ class MobileDataMonitorApp(Gtk.Application):
         return GLib.SOURCE_CONTINUE
 
     def _on_close(self) -> bool:
+        self._persist_window_size()
         active = self._session_service is not None and self._session_service.is_active
         if not active:
             self._stop_timer()

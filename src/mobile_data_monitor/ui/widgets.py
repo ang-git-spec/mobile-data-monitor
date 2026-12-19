@@ -61,10 +61,20 @@ class ConnectionSelector(Gtk.Box):
         self.excluded_label.set_visible(False)
         self.append(self.excluded_label)
 
+        self.designation_warning_label = Gtk.Label(label="")
+        self.designation_warning_label.set_xalign(0)
+        self.designation_warning_label.set_wrap(True)
+        self.designation_warning_label.add_css_class("warning-label")
+        self.designation_warning_label.set_visible(False)
+        self.append(self.designation_warning_label)
+
         self.host_scope_label = Gtk.Label(
             label=(
-                "Scope: only traffic on the designated hotspot interface counts. "
-                "Wired, VPN, virtual, bridge, bond, and loopback connections are excluded."
+                "Scope: Mobile Data Monitor measures only this computer's own "
+                "traffic on the designated hotspot interface. Traffic from other "
+                "phones, tablets, or computers sharing the same hotspot is out of "
+                "scope. Wired, VPN, virtual, bridge, bond, and loopback connections "
+                "are excluded."
             )
         )
         self.host_scope_label.set_xalign(0)
@@ -171,6 +181,21 @@ class ConnectionSelector(Gtk.Box):
                 "No connections discovered. NetworkManager must be running to start."
             )
         selected = self.selected_connection
+        if selected is None:
+            self.designation_warning_label.set_visible(False)
+        elif not selected.is_hotspot_candidate:
+            self.designation_warning_label.set_text(
+                f"{selected.display_name} is not a confirmed phone hotspot. "
+                "If you designate it, non-hotspot traffic may be counted."
+            )
+            self.designation_warning_label.set_visible(True)
+        else:
+            self.designation_warning_label.set_text(
+                f"Designating {selected.display_name} counts only its interface. "
+                "If it is not the phone hotspot, non-hotspot traffic may be counted."
+            )
+            self.designation_warning_label.set_visible(True)
+
         if selected is not None and selected.is_excluded:
             if self._show_all_interfaces:
                 self.excluded_label.set_text(

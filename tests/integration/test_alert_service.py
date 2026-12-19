@@ -192,3 +192,97 @@ def test_unknown_period_is_rejected(repository) -> None:
         service.create_rule(1_000, "year")
     with pytest.raises(ValueError):
         service.usage_bytes("year")
+
+
+def test_mb_and_kb_thresholds_evaluate_at_exact_byte_boundaries(repository) -> None:
+    from mobile_data_monitor.domain.units import unit_to_bytes
+
+    clock = FakeClock()
+    notifier = RecordingNotifier()
+    service = _service(repository, clock, notifier)
+    service.create_rule(unit_to_bytes(500, "MB"), "day")
+
+    service.add_usage(499_999_999)
+    assert service.evaluate() == []
+    service.add_usage(1)
+    clock.advance(5)
+    fired = service.evaluate()
+    assert len(fired) == 1
+    assert fired[0].usage_bytes == 500_000_000
+    assert notifier.calls[0][1].startswith("day:")
+
+    kb_rule = service.create_rule(unit_to_bytes(250, "KB"), "day")
+    service.add_usage(250_000)
+    clock.advance(5)
+    fired = service.evaluate()
+    assert len(fired) == 1
+    assert fired[0].rule_id == kb_rule.id
+    assert repository.get_alert_rule(kb_rule.id).threshold_bytes == 250_000
+
+
+def test_rule_metric_selects_download_upload_or_total(repository) -> None:
+    clock = FakeClock()
+    notifier = RecordingNotifier()
+    service = _service(repository, clock, notifier)
+    connection = repository.insert_connection(make_connection(id=None))
+    session = repository.insert_session(
+        make_session(
+            id=None,
+            connection_id=connection.id,
+            state="completed",
+            started_at_utc="2026-12-14T15:40:00Z",
+            ended_at_utc="2026-12-14T15:55:00Z",
+            created_at_utc="2026-12-14T15:40:00Z",
+            updated_at_utc="2026-12-14T15:55:00Z",
+            rx_bytes=2_000_000_000,
+            tx_bytes=500_000_000,
+        )
+    )
+    repository.insert_usage_sample(
+        UsageSample(
+            session_id=session.id,
+            sampled_at_utc="2026-12-14T15:50:00Z",
+            interval_seconds=60,
+            rx_bytes_cumulative=2_000_000_000,
+            tx_bytes_cumulative=500_000_000,
+            rx_delta_bytes=2_000_000_000,
+            tx_delta_bytes=500_000_000,
+            down_mbps=10.0,
+            up_mbps=1.0,
+        )
+    )
+
+    download = service.create_rule(1_500_000_000, "day", metric="download")
+    upload = service.create_rule(1_500_000_000, "day", metric="upload")
+    total = service.create_rule(2_400_000_000, "day", metric="total")
+    fired = service.evaluate()
+    fired_ids = {event.rule_id for event in fired}
+    assert download.id in fired_ids
+    assert total.id in fired_ids
+    assert upload.id not in fired_ids
+
+    # The metric persists with the rule.
+    assert repository.get_alert_rule(upload.id).metric == "upload"
+    service.update_rule(upload, metric="download")
+    assert repository.get_alert_rule(upload.id).metric == "download"
+    with pytest.raises(ValueError):
+        service.create_rule(1, "day", metric="sideways")
+
+
+def test_toggling_a_rule_off_stops_evaluation_and_on_resumes(repository) -> None:
+    clock = FakeClock()
+    notifier = RecordingNotifier()
+    service = _service(repository, clock, notifier)
+    rule = service.create_rule(1_000_000_000, "day")
+
+    service.update_rule(rule, enabled=False)
+    assert repository.get_alert_rule(rule.id).enabled == 0
+    service.add_usage(2_000_000_000)
+    assert service.evaluate() == []
+    assert notifier.calls == []
+
+    clock.advance(5)
+    service.update_rule(rule, enabled=True)
+    fired = service.evaluate()
+    assert len(fired) == 1
+    assert len(notifier.calls) == 1

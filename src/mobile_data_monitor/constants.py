@@ -14,7 +14,7 @@ APP_ID = "io.github.mobiledatamonitor.MobileDataMonitor"
 APP_NAME = "Mobile Data Monitor"
 APP_VERSION = "0.1.0"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DATA_DIR_NAME = "mobile-data-monitor"
 DATABASE_FILENAME = "mobile-data-monitor.sqlite3"

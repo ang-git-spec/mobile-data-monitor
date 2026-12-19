@@ -11,7 +11,12 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, tzinfo
 from statistics import median
 
-from .units import format_gb, resolve_timezone
+from .units import (
+    DEFAULT_VOLUME_UNIT,
+    format_volume,
+    normalize_volume_unit,
+    resolve_timezone,
+)
 
 MIN_CORRELATION_EVENTS = 3
 VALID_CYCLE_DAYS = range(1, 32)
@@ -88,6 +93,7 @@ class CorrelationEstimate:
     maximum_usage_bytes: int | None = None
     median_usage_bytes: int | None = None
     minimum_events: int = MIN_CORRELATION_EVENTS
+    volume_unit: str = DEFAULT_VOLUME_UNIT
 
     @property
     def has_estimate(self) -> bool:
@@ -112,9 +118,9 @@ class CorrelationEstimate:
             )
         return (
             "Estimated threshold range derived from observations: "
-            f"{format_gb(self.minimum_usage_bytes)} – "
-            f"{format_gb(self.maximum_usage_bytes)} "
-            f"(median {format_gb(self.median_usage_bytes)}, "
+            f"{format_volume(self.minimum_usage_bytes, self.volume_unit)} – "
+            f"{format_volume(self.maximum_usage_bytes, self.volume_unit)} "
+            f"(median {format_volume(self.median_usage_bytes, self.volume_unit)}, "
             f"{self.sample_count} events). "
             "This is an estimate, not a confirmed limit."
         )
@@ -123,14 +129,18 @@ class CorrelationEstimate:
 def correlate_drop_usage(
     usage_values,
     minimum_events: int = MIN_CORRELATION_EVENTS,
+    volume_unit: str = DEFAULT_VOLUME_UNIT,
 ) -> CorrelationEstimate:
     """Return the min-max range, median, and count of drop usage values."""
     if minimum_events <= 0:
         raise ValueError("minimum_events must be positive")
+    unit = normalize_volume_unit(volume_unit)
     values = sorted(int(value) for value in usage_values)
     if len(values) < minimum_events:
         return CorrelationEstimate(
-            sample_count=len(values), minimum_events=minimum_events
+            sample_count=len(values),
+            minimum_events=minimum_events,
+            volume_unit=unit,
         )
     return CorrelationEstimate(
         sample_count=len(values),
@@ -138,6 +148,7 @@ def correlate_drop_usage(
         maximum_usage_bytes=values[-1],
         median_usage_bytes=int(round(median(values))),
         minimum_events=minimum_events,
+        volume_unit=unit,
     )
 
 

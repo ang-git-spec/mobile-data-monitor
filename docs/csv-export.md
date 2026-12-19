@@ -20,7 +20,11 @@ uniform tabular schema.
 
 - `scope` is `period` for filtered rows and `session` for full-history rows.
 - `period_key` is one of `day:YYYY-MM-DD`, `week:YYYY-Www` (ISO week, Monday start), or
-  `month:YYYY-MM` for filtered rows. It is empty for full-history rows.
+  `month:YYYY-MM` for filtered rows. A custom History date/time range uses
+  `range:<from>_<to>` (local, minute precision; `beginning`/`now` for open ends). It is
+  empty for full-history rows.
+- The filtered export honors the active History connection filter, and a custom date/time
+  range replaces the selected period bounds. Full-history exports ignore both.
 - Periods use the user's local time zone resolved through `zoneinfo`. Timestamps are local
   ISO 8601 values with their UTC offset, for example `2026-12-14T16:23:55-04:00`.
 - Usage is attributed to the local period containing each 60-second sample timestamp, so a
@@ -40,9 +44,9 @@ The header row is always present, in this exact order:
 | `ended_at_local` | ISO 8601 with offset or empty | `2026-12-14T18:30:00-04:00` | Session end; empty for open sessions |
 | `duration_hhmmss` | `HH:MM:SS` | `02:30:00` | Duration for the exported scope, excluding recovery gaps |
 | `duration_seconds` | integer | `9000` | Same duration in seconds |
-| `downloaded_gb` | decimal, 3 places | `1.234` | Decimal GB (1 GB = 1,000,000,000 bytes) for the scope |
-| `uploaded_gb` | decimal, 3 places | `0.056` | Decimal GB for the scope |
-| `total_gb` | decimal, 3 places | `1.290` | Downloaded plus uploaded decimal GB for the scope |
+| `downloaded_gb` / `_mb` / `_kb` | decimal, 3 places | `1.234` | Volume in the configured decimal unit (GB = 1,000,000,000; MB = 1,000,000; KB = 1,000 bytes) for the scope |
+| `uploaded_gb` / `_mb` / `_kb` | decimal, 3 places | `0.056` | Same unit as `downloaded_*` for the scope |
+| `total_gb` / `_mb` / `_kb` | decimal, 3 places | `1.290` | Downloaded plus uploaded in the same unit for the scope |
 | `connection_name` | text | `Pixel Hotspot` | Saved connection display name |
 | `connection_type` | text | `wifi` | `wifi`, `ethernet`, or `other` |
 | `status` | text | `completed` | Session lifecycle state |
@@ -73,6 +77,10 @@ values at export time.
   duration and usage values are period-attributed.
 - Decimal values use a dot decimal separator independent of locale and three decimal places
   for both modes.
+- Volume columns follow the configured display unit (`GB`, `MB`, or `KB`, default `GB`):
+  the header suffix changes with it (`downloaded_gb`/`downloaded_mb`/`downloaded_kb`, and
+  likewise `uploaded_*` and `total_*`) and values are expressed in that decimal unit. The
+  default `GB` output is unchanged for existing consumers.
 
 ## File format and naming
 

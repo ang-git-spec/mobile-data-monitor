@@ -43,12 +43,24 @@ def normalize_speed_unit(value: str | None) -> str:
     raise ValueError(f"speed unit must be one of {SPEED_UNITS}, got {value!r}")
 
 
-def format_volume(byte_count: int, unit: str = DEFAULT_VOLUME_UNIT, decimals: int = 3) -> str:
-    """Format bytes in the selected decimal unit with a unit label."""
+def bytes_in_unit(byte_count: int, unit: str = DEFAULT_VOLUME_UNIT) -> float:
+    """Convert bytes to the selected decimal unit (GB, MB, or KB)."""
     if byte_count < 0:
         raise ValueError("byte_count must be non-negative")
+    return byte_count / _VOLUME_DIVISORS[normalize_volume_unit(unit)]
+
+
+def unit_to_bytes(value: float, unit: str = DEFAULT_VOLUME_UNIT) -> int:
+    """Convert a decimal-unit amount (GB, MB, or KB) back to whole bytes."""
+    if value < 0:
+        raise ValueError("value must be non-negative")
+    return int(round(float(value) * _VOLUME_DIVISORS[normalize_volume_unit(unit)]))
+
+
+def format_volume(byte_count: int, unit: str = DEFAULT_VOLUME_UNIT, decimals: int = 3) -> str:
+    """Format bytes in the selected decimal unit with a unit label."""
     selected = normalize_volume_unit(unit)
-    value = byte_count / _VOLUME_DIVISORS[selected]
+    value = bytes_in_unit(byte_count, selected)
     return f"{value:.{decimals}f} {selected}"
 
 
@@ -277,6 +289,8 @@ __all__ = [
     "DEFAULT_SPEED_UNIT",
     "normalize_volume_unit",
     "normalize_speed_unit",
+    "bytes_in_unit",
+    "unit_to_bytes",
     "format_volume",
     "format_speed",
     "bytes_to_gb",

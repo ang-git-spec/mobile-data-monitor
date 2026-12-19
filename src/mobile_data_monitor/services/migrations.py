@@ -1,6 +1,7 @@
 """Forward-only SQLite schema migrations.
 
-Schema version 1 is the canonical schema from ``data-model.md``. Migrations are applied one
+Schema version 2 is the canonical schema from ``data-model.md`` (version 2 adds
+``alert_rules.metric``). Migrations are applied one
 version at a time inside a transaction. Before applying a migration to a non-empty database, a
 timestamped copy is made with SQLite's online backup API. Unknown future versions are refused
 rather than opened read-write.
@@ -191,7 +192,14 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
             UNIQUE (rule_id, period_key)
         )
         """,
-    )
+    ),
+    2: (
+        """
+        ALTER TABLE alert_rules
+        ADD COLUMN metric TEXT NOT NULL DEFAULT 'total'
+            CHECK (metric IN ('total','download','upload'))
+        """,
+    ),
 }
 
 

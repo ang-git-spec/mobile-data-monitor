@@ -5,7 +5,7 @@
 **Store**: SQLite 3 via Python standard-library `sqlite3`
 **Location**: `$XDG_DATA_HOME/mobile-data-monitor/mobile-data-monitor.sqlite3`
 (`~/.local/share/mobile-data-monitor/` fallback)
-**Schema version**: 1 (`PRAGMA user_version`)
+**Schema version**: 2 (`PRAGMA user_version`); version 2 adds `alert_rules.metric`
 
 ## Conventions
 
@@ -256,6 +256,7 @@ A user-configured usage threshold.
 | `threshold_bytes` | INTEGER | NOT NULL, CHECK > 0 | Threshold in bytes |
 | `period` | TEXT | NOT NULL, CHECK (`period` IN ('session','day','week','month')) | Evaluation period |
 | `enabled` | INTEGER | NOT NULL DEFAULT 1, CHECK (`enabled` IN (0,1)) | Rule state |
+| `metric` | TEXT | NOT NULL DEFAULT `'total'`, CHECK (`metric` IN ('total','download','upload')) | Threshold applies to downloaded + uploaded, downloaded, or uploaded bytes |
 | `last_notified_period_key` | TEXT | NULL | Prevents duplicate notification |
 | `created_at_utc` | TEXT | NOT NULL | Row creation |
 | `updated_at_utc` | TEXT | NOT NULL | Row update |
@@ -379,7 +380,8 @@ Alert rule
 
 ## Migration strategy
 
-- Initial schema version: `PRAGMA user_version = 1`.
+- Initial schema version: `PRAGMA user_version = 1`; version 2 adds
+  `alert_rules.metric` with a `'total'` default so existing rules keep their behavior.
 - Migrations are forward-only, ordered, and applied inside a transaction at startup.
 - Before applying a migration to a non-empty database, copy the file with SQLite's backup API to
   a timestamped local backup; remove the backup only after the migration commits.

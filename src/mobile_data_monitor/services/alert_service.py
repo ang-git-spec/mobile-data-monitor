@@ -13,6 +13,8 @@ from ..domain.alert_rules import (
     AlertEvaluation,
     alert_period_key,
     evaluate_rules,
+    metric_usage,
+    validate_alert_metric,
 )
 from ..domain.models import AlertEvent, AlertRule
 from ..domain.periods import period_for
@@ -39,10 +41,11 @@ class AlertService:
         self.clock = clock or SystemClock()
         self.tz = resolve_timezone(tz)
         self.session_service = session_service
-        self._usage_cache: dict[str, int] = {}
+        self._usage_cache: dict[str, tuple[int, int]] = {}
         self._last_evaluation_boottime: float | None = None
         self._exceeded: dict[int, AlertEvaluation] = {}
-        self._last_live_total: int | None = None
+        self._last_live_rx: int | None = None
+        self._last_live_tx: int | None = None
         self._last_session_id: int | None = None
 
     # -- clock and keys ------------------------------------------------
@@ -68,62 +71,95 @@ class AlertService:
 
     # -- period totals -------------------------------------------------
 
-    def _seed_period(self, period: str, now_iso: str) -> int:
+    def _seed_period(self, period: str, now_iso: str) -> tuple[int, int]:
         selected = period_for(now_iso, period, self.tz)
-        return self.repository.period_statistics(
-            selected, now_utc=now_iso
-        ).total_bytes
+        stats = self.repository.period_statistics(selected, now_utc=now_iso)
+        return stats.rx_bytes, stats.tx_bytes
+
+    def session_usage_pair(self) -> tuple[int, int]:
+        """Return the current or last open session's (downloaded, uploaded)."""
+        if self.session_service is not None and self.session_service.is_active:
+            snapshot = self.session_service.get_snapshot()
+            return snapshot.rx_bytes, snapshot.tx_bytes
+        session = self.repository.get_open_session()
+        if session is None:
+            return 0, 0
+        return session.rx_bytes, session.tx_bytes
 
     def session_usage_bytes(self) -> int:
         """Return the current or last open session's live total."""
-        if self.session_service is not None and self.session_service.is_active:
-            return self.session_service.get_snapshot().total_bytes
-        session = self.repository.get_open_session()
-        if session is None:
-            return 0
-        return session.rx_bytes + session.tx_bytes
+        downloaded, uploaded = self.session_usage_pair()
+        return downloaded + uploaded
 
-    def usage_bytes(self, period: str, now_utc: str | None = None) -> int:
-        """Return usage for an alert period, seeded from SQLite when first needed."""
-        if period not in ALERT_PERIODS:
-            raise ValueError(f"unknown alert period: {period!r}")
-        now_iso = self.now_utc(now_utc)
+    def _period_pair(self, period: str, now_iso: str) -> tuple[int, int]:
         if period == "session":
-            return self.session_usage_bytes()
+            return self.session_usage_pair()
         key = alert_period_key(period, now_iso, tz=self.tz)
         if key not in self._usage_cache:
             self._usage_cache[key] = self._seed_period(period, now_iso)
         return self._usage_cache[key]
 
-    def add_usage(self, delta_bytes: int, now_utc: str | None = None) -> None:
-        """Add live measured bytes to the current day/week/month totals."""
-        if delta_bytes <= 0:
+    def usage_bytes(
+        self, period: str, now_utc: str | None = None, metric: str = "total"
+    ) -> int:
+        """Return usage for an alert period and metric, seeded from SQLite."""
+        if period not in ALERT_PERIODS:
+            raise ValueError(f"unknown alert period: {period!r}")
+        validate_alert_metric(metric)
+        now_iso = self.now_utc(now_utc)
+        downloaded, uploaded = self._period_pair(period, now_iso)
+        return metric_usage(downloaded, uploaded, metric)
+
+    def add_traffic(
+        self,
+        rx_delta: int,
+        tx_delta: int,
+        now_utc: str | None = None,
+    ) -> None:
+        """Add live downloaded/uploaded deltas to the current period totals."""
+        if rx_delta <= 0 and tx_delta <= 0:
             return
         now_iso = self.now_utc(now_utc)
         for period in ("day", "week", "month"):
             key = alert_period_key(period, now_iso, tz=self.tz)
             if key not in self._usage_cache:
                 self._usage_cache[key] = self._seed_period(period, now_iso)
-            self._usage_cache[key] += int(delta_bytes)
+            downloaded, uploaded = self._usage_cache[key]
+            self._usage_cache[key] = (
+                downloaded + max(0, int(rx_delta)),
+                uploaded + max(0, int(tx_delta)),
+            )
+
+    def add_usage(self, delta_bytes: int, now_utc: str | None = None) -> None:
+        """Add a total byte delta (convenience for callers without a split)."""
+        if delta_bytes <= 0:
+            return
+        self.add_traffic(delta_bytes, 0, now_utc)
 
     def observe_snapshot(self, snapshot) -> int:
-        """Feed a live snapshot and return the newly measured byte delta."""
+        """Feed a live snapshot and return the newly measured total delta."""
         session_id = getattr(snapshot, "session_id", None)
-        total = int(getattr(snapshot, "total_bytes", 0))
+        downloaded = int(getattr(snapshot, "rx_bytes", 0))
+        uploaded = int(getattr(snapshot, "tx_bytes", 0))
         if session_id != self._last_session_id:
             self._last_session_id = session_id
-            self._last_live_total = total
+            self._last_live_rx = downloaded
+            self._last_live_tx = uploaded
             return 0
-        previous = self._last_live_total or 0
-        self._last_live_total = total
-        delta = max(0, total - previous)
-        self.add_usage(delta)
-        return delta
+        previous_rx = self._last_live_rx or 0
+        previous_tx = self._last_live_tx or 0
+        self._last_live_rx = downloaded
+        self._last_live_tx = uploaded
+        rx_delta = max(0, downloaded - previous_rx)
+        tx_delta = max(0, uploaded - previous_tx)
+        self.add_traffic(rx_delta, tx_delta)
+        return rx_delta + tx_delta
 
     def reset_usage_cache(self) -> None:
         """Discard live totals after a stop, recovery, or deletion."""
         self._usage_cache.clear()
-        self._last_live_total = None
+        self._last_live_rx = None
+        self._last_live_tx = None
         self._last_session_id = None
 
     def _usage_for(self, rule: AlertRule, key: str, now_iso: str) -> int:
@@ -134,12 +170,18 @@ class AlertService:
             active = self._session_id()
             if active == session_id and self.session_service is not None:
                 if self.session_service.is_active:
-                    return self.session_service.get_snapshot().total_bytes
+                    snapshot = self.session_service.get_snapshot()
+                    return metric_usage(
+                        snapshot.rx_bytes, snapshot.tx_bytes, rule.metric
+                    )
             stored = self.repository.get_session(session_id)
-            return stored.rx_bytes + stored.tx_bytes if stored is not None else 0
+            if stored is None:
+                return 0
+            return metric_usage(stored.rx_bytes, stored.tx_bytes, rule.metric)
         if key not in self._usage_cache:
             self._usage_cache[key] = self._seed_period(rule.period, now_iso)
-        return self._usage_cache[key]
+        downloaded, uploaded = self._usage_cache[key]
+        return metric_usage(downloaded, uploaded, rule.metric)
 
     # -- evaluation ----------------------------------------------------
 
@@ -216,15 +258,18 @@ class AlertService:
         period: str,
         enabled: bool = True,
         now_utc: str | None = None,
+        metric: str = "total",
     ) -> AlertRule:
         """Create and persist one alert rule."""
         if period not in ALERT_PERIODS:
             raise ValueError(f"unknown alert period: {period!r}")
+        validate_alert_metric(metric)
         now_iso = self.now_utc(now_utc)
         rule = AlertRule(
             threshold_bytes=int(threshold_bytes),
             period=period,
             enabled=1 if enabled else 0,
+            metric=metric,
             created_at_utc=now_iso,
             updated_at_utc=now_iso,
         )
@@ -237,6 +282,7 @@ class AlertService:
         period: str | None = None,
         enabled: bool | None = None,
         now_utc: str | None = None,
+        metric: str | None = None,
     ) -> AlertRule:
         """Update editable rule fields and persist them."""
         if threshold_bytes is not None:
@@ -247,6 +293,8 @@ class AlertService:
             rule.period = period
         if enabled is not None:
             rule.enabled = 1 if enabled else 0
+        if metric is not None:
+            rule.metric = validate_alert_metric(metric)
         rule.updated_at_utc = self.now_utc(now_utc)
         return self.repository.update_alert_rule(rule)
 

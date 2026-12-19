@@ -25,7 +25,6 @@ from ..domain.periods import (  # noqa: E402
 from ..domain.units import (  # noqa: E402
     DEFAULT_VOLUME_UNIT,
     format_duration,
-    format_gb,
     format_local_timestamp,
     format_utc,
     format_volume,
@@ -191,7 +190,9 @@ class HistoryView(Gtk.Box):
         self._connection_ids: list[int | None] = [None]
         self.volume_unit = normalize_volume_unit(volume_unit)
         self._export_chooser = None
-        self.export_service = ExportService(repository, tz=self._tz)
+        self.export_service = ExportService(
+            repository, tz=self._tz, volume_unit=self.volume_unit
+        )
         self.current_period = current_period(
             "day", self._tz, now=self._now_utc()
         )
@@ -438,25 +439,29 @@ class HistoryView(Gtk.Box):
         box.set_margin_bottom(6)
         box.set_margin_start(8)
         box.set_margin_end(8)
-        for _index in range(5):
+        for _index in range(6):
             label = Gtk.Label(label="")
             label.set_xalign(0)
             label.set_ellipsize(3)
             box.append(label)
         list_item.set_child(box)
 
-    def _bind_row(self, _factory, list_item: Gtk.ListItem) -> None:
-        summary: SessionSummary = list_item.get_item().summary
-        box = list_item.get_child()
-        values = (
+    def _row_values(self, summary: SessionSummary) -> tuple[str, ...]:
+        """Return the text of one history row, starting with its identifier."""
+        return (
+            summary.session_label,
             format_local_timestamp(summary.started_at_utc),
             summary.connection_name,
             format_volume(summary.total_bytes, self.volume_unit),
             format_duration(summary.duration_seconds),
             summary.interruption_status,
         )
+
+    def _bind_row(self, _factory, list_item: Gtk.ListItem) -> None:
+        summary: SessionSummary = list_item.get_item().summary
+        box = list_item.get_child()
         child = box.get_first_child()
-        for value in values:
+        for value in self._row_values(summary):
             if child is None:
                 break
             child.set_text(value)
@@ -475,6 +480,7 @@ class HistoryView(Gtk.Box):
         box.append(grid)
         self.detail_values: dict[str, Gtk.Label] = {}
         rows = (
+            ("session", "Session"),
             ("started", "Started"),
             ("ended", "Ended"),
             ("duration", "Duration"),
@@ -758,10 +764,19 @@ class HistoryView(Gtk.Box):
             self.filters_status_label.set_visible(False)
 
     def set_volume_unit(self, unit: str) -> None:
-        """Change the display unit for volume totals and history rows."""
+        """Change the volume unit everywhere and re-render visible values."""
         self.volume_unit = normalize_volume_unit(unit)
+        self.export_service.set_volume_unit(self.volume_unit)
+        detail_id = (
+            self.current_detail.session.id
+            if self.current_detail is not None
+            else None
+        )
         self._refresh_meta()
         self.model.reload()
+        # Re-render after the model reset, which clears an unselected detail panel.
+        if detail_id is not None:
+            self.show_session(detail_id)
         self.refresh_statistics()
 
     def _on_service_changed(self) -> None:
@@ -858,6 +873,49 @@ class HistoryView(Gtk.Box):
             overwrite = True
         return self._run_export(target, period, overwrite=overwrite)
 
+    def _range_period_key(self) -> str:
+        """Return a stable period key for a custom range export."""
+        custom = self._custom_range
+        if custom is None:
+            return ""
+        start = (
+            custom.start.strftime("%Y-%m-%dT%H:%M")
+            if custom.start is not None
+            else "beginning"
+        )
+        end = (
+            custom.end.strftime("%Y-%m-%dT%H:%M")
+            if custom.end is not None
+            else "now"
+        )
+        return f"range:{start}_{end}"
+
+    def _export_window(self, period: Period | None) -> dict[str, object]:
+        """Resolve the active filters for a period export.
+
+        Full-history exports (``period is None``) deliberately ignore every
+        filter. Period exports honor an active connection filter and a custom
+        date/time range; the range replaces the period bounds.
+        """
+        if period is None:
+            return {
+                "connection_id": None,
+                "start_at_utc": None,
+                "end_at_utc": None,
+                "period_key": None,
+            }
+        context: dict[str, object] = {
+            "connection_id": self.selected_connection_id,
+            "start_at_utc": None,
+            "end_at_utc": None,
+            "period_key": None,
+        }
+        if self._custom_range is not None:
+            context["start_at_utc"] = self._custom_range.start_utc_iso
+            context["end_at_utc"] = self._custom_range.end_utc_iso
+            context["period_key"] = self._range_period_key()
+        return context
+
     def _run_export(self, target: Path, period: Period | None, *, overwrite: bool):
         cancelled = {"value": False}
         dialog = None
@@ -889,6 +947,7 @@ class HistoryView(Gtk.Box):
                 overwrite=overwrite,
                 progress=on_progress,
                 cancel=cancel_requested,
+                **self._export_window(period),
             )
         except ExportCancelled:
             self.export_status.set_text(f"Export cancelled: {target}")
@@ -935,6 +994,7 @@ class HistoryView(Gtk.Box):
             return None
         self.current_detail = detail
         session = detail.session
+        self.detail_values["session"].set_text(session.session_label)
         self.detail_values["started"].set_text(
             format_local_timestamp(session.started_at_utc)
         )
@@ -946,9 +1006,15 @@ class HistoryView(Gtk.Box):
         self.detail_values["duration"].set_text(
             format_duration(session.duration_seconds)
         )
-        self.detail_values["downloaded"].set_text(format_gb(session.rx_bytes))
-        self.detail_values["uploaded"].set_text(format_gb(session.tx_bytes))
-        self.detail_values["total"].set_text(format_gb(detail.total_bytes))
+        self.detail_values["downloaded"].set_text(
+            format_volume(session.rx_bytes, self.volume_unit)
+        )
+        self.detail_values["uploaded"].set_text(
+            format_volume(session.tx_bytes, self.volume_unit)
+        )
+        self.detail_values["total"].set_text(
+            format_volume(detail.total_bytes, self.volume_unit)
+        )
         self.detail_values["connection"].set_text(detail.connection.display_name)
         self.detail_values["interruption"].set_text(detail.interruption_status)
         self.gaps_value.set_text(self._format_gaps(detail))
@@ -1103,16 +1169,23 @@ class HistoryView(Gtk.Box):
             )
         return "\n".join(lines)
 
-    @staticmethod
-    def _format_drops(detail: SessionDetail) -> str:
+    def _format_drops(self, detail: SessionDetail) -> str:
+        """Render full suspected-drop context, including signal and cycle usage."""
         if not detail.drop_events:
             return "None suspected."
         lines = []
         for drop in detail.drop_events:
+            signal = (
+                f"signal {drop.link_quality}"
+                if drop.link_quality is not None
+                else "signal unavailable"
+            )
             lines.append(
                 f"{format_local_timestamp(drop.started_at_utc)} · "
                 f"{drop.direction} · {drop.observed_mbps:.2f} Mbps observed vs "
-                f"{drop.baseline_mbps:.2f} Mbps baseline · {drop.status}"
+                f"{drop.baseline_mbps:.2f} Mbps baseline · {signal} · "
+                f"{format_volume(drop.cycle_usage_bytes, self.volume_unit)} at drop · "
+                f"{drop.status}"
             )
         return "\n".join(lines)
 

@@ -20,10 +20,12 @@ from pathlib import Path
 from ..domain.models import PeriodSessionRow, SessionSummary
 from ..domain.periods import Period
 from ..domain.units import (
-    bytes_to_gb,
+    DEFAULT_VOLUME_UNIT,
+    bytes_in_unit,
     format_duration,
     format_local_iso,
     local_timezone,
+    normalize_volume_unit,
     parse_utc,
     resolve_timezone,
 )
@@ -47,6 +49,14 @@ CSV_HEADERS: tuple[str, ...] = (
 )
 
 PROGRESS_ROW_INTERVAL = 50
+
+
+def csv_headers(volume_unit: str = DEFAULT_VOLUME_UNIT) -> tuple[str, ...]:
+    """Return the header row with the volume column suffix in the selected unit."""
+    suffix = normalize_volume_unit(volume_unit).lower()
+    return tuple(
+        header.replace("_gb", f"_{suffix}") for header in CSV_HEADERS
+    )
 
 
 class ExportError(RuntimeError):
@@ -78,9 +88,14 @@ class ExportResult:
 class ExportService:
     """Read-only repository exporter for filtered statistics and full history."""
 
-    def __init__(self, repository, tz=None) -> None:
+    def __init__(self, repository, tz=None, volume_unit: str = DEFAULT_VOLUME_UNIT) -> None:
         self.repository = repository
         self.tz = resolve_timezone(tz or local_timezone())
+        self.volume_unit = normalize_volume_unit(volume_unit)
+
+    def set_volume_unit(self, volume_unit: str) -> None:
+        """Change the exported volume unit; headers and values follow it."""
+        self.volume_unit = normalize_volume_unit(volume_unit)
 
     # -- naming --------------------------------------------------------
 
@@ -100,20 +115,37 @@ class ExportService:
 
     # -- row iteration ------------------------------------------------
 
-    def iter_filtered_rows(self, period: Period):
+    def iter_filtered_rows(self, period: Period, connection_id: int | None = None):
         """Yield CSV rows for one local period using period-attributed values."""
-        for row in self.repository.list_period_session_rows(period):
-            yield self._filtered_row(row, period)
+        yield from self.iter_rows_between(
+            period.start_utc_iso,
+            period.end_utc_iso,
+            connection_id=connection_id,
+            period_key=period.key,
+        )
+
+    def iter_rows_between(
+        self,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+        connection_id: int | None = None,
+        period_key: str = "",
+    ):
+        """Yield period-scope rows for a UTC window and optional connection."""
+        for row in self.repository.list_session_rows_between(
+            start_at_utc, end_at_utc, connection_id=connection_id
+        ):
+            yield self._filtered_row(row, period_key)
 
     def iter_history_rows(self):
         """Yield CSV rows for every saved session using whole-session values."""
         for summary in self.repository.iter_session_summaries():
             yield self._history_row(summary)
 
-    def _filtered_row(self, row: PeriodSessionRow, period: Period) -> tuple[object, ...]:
+    def _filtered_row(self, row: PeriodSessionRow, period_key: str) -> tuple[object, ...]:
         return self._values(
             scope="period",
-            period_key=period.key,
+            period_key=period_key,
             session_id=row.session_id,
             started_at_utc=row.started_at_utc,
             ended_at_utc=row.ended_at_utc,
@@ -169,9 +201,9 @@ class ExportService:
             format_local_iso(ended_at_utc, self.tz) if ended_at_utc else "",
             format_duration(duration_seconds),
             int(duration_seconds),
-            f"{bytes_to_gb(int(rx_bytes)):.3f}",
-            f"{bytes_to_gb(int(tx_bytes)):.3f}",
-            f"{bytes_to_gb(int(rx_bytes + tx_bytes)):.3f}",
+            f"{bytes_in_unit(int(rx_bytes), self.volume_unit):.3f}",
+            f"{bytes_in_unit(int(tx_bytes), self.volume_unit):.3f}",
+            f"{bytes_in_unit(int(rx_bytes + tx_bytes), self.volume_unit):.3f}",
             connection_name,
             connection_type,
             status,
@@ -189,8 +221,18 @@ class ExportService:
         overwrite: bool = False,
         progress=None,
         cancel=None,
+        connection_id: int | None = None,
+        start_at_utc: str | None = None,
+        end_at_utc: str | None = None,
+        period_key: str | None = None,
     ) -> ExportResult:
-        """Write filtered (when ``period`` is set) or full-history rows atomically."""
+        """Write filtered or full-history rows atomically.
+
+        A ``period`` (optionally narrowed by ``connection_id``) or explicit
+        ``start_at_utc``/``end_at_utc`` bounds produce period-scope rows. With no
+        period and no bounds, every saved session is exported regardless of
+        ``connection_id``.
+        """
         target = Path(destination)
         if target.exists() and not overwrite:
             raise ExportDestinationExists(
@@ -200,7 +242,8 @@ class ExportService:
             raise ExportError(f"destination is a directory: {target}")
 
         parent = target.parent if str(target.parent) else Path(".")
-        scope = "period" if period is not None else "session"
+        filtered = period is not None or start_at_utc is not None or end_at_utc is not None
+        scope = "period" if filtered else "session"
         temp_path: Path | None = None
         created = False
         try:
@@ -221,12 +264,31 @@ class ExportService:
                 writer = csv.writer(
                     handle, delimiter=",", lineterminator="\n"
                 )
-                writer.writerow(CSV_HEADERS)
-                source = (
-                    self.iter_filtered_rows(period)
-                    if period is not None
-                    else self.iter_history_rows()
-                )
+                writer.writerow(csv_headers(self.volume_unit))
+                if filtered:
+                    window_start = (
+                        start_at_utc
+                        if start_at_utc is not None
+                        else (period.start_utc_iso if period is not None else None)
+                    )
+                    window_end = (
+                        end_at_utc
+                        if end_at_utc is not None
+                        else (period.end_utc_iso if period is not None else None)
+                    )
+                    key = (
+                        period_key
+                        if period_key is not None
+                        else (period.key if period is not None else "")
+                    )
+                    source = self.iter_rows_between(
+                        window_start,
+                        window_end,
+                        connection_id=connection_id,
+                        period_key=key,
+                    )
+                else:
+                    source = self.iter_history_rows()
                 for values in source:
                     if cancel is not None and cancel():
                         raise ExportCancelled("export cancelled")
@@ -264,6 +326,7 @@ class ExportService:
 
 __all__ = [
     "CSV_HEADERS",
+    "csv_headers",
     "PROGRESS_ROW_INTERVAL",
     "ExportError",
     "ExportDestinationExists",

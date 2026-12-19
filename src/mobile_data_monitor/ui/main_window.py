@@ -99,6 +99,23 @@ class MainWindow(Gtk.ApplicationWindow):
         heading.add_css_class("view-title")
         content.append(heading)
 
+        # Alert banner sits above the stack so a fired rule is visible from every
+        # page (Dashboard, History, Alerts, Correlation) until dismissed.
+        self.alert_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.alert_banner.add_css_class("alert-banner")
+        self.alert_banner_label = Gtk.Label(label="")
+        self.alert_banner_label.set_xalign(0)
+        self.alert_banner_label.set_wrap(True)
+        self.alert_banner_label.set_hexpand(True)
+        self.alert_banner.append(self.alert_banner_label)
+        self.dismiss_alert_button = Gtk.Button(label="Dismiss")
+        self.dismiss_alert_button.connect(
+            "clicked", lambda _button: self.clear_alert_banner()
+        )
+        self.alert_banner.append(self.dismiss_alert_button)
+        self.alert_banner.set_visible(False)
+        content.append(self.alert_banner)
+
         self.stack = Gtk.Stack()
         self.stack.set_vexpand(True)
         self.stack.add_named(dashboard, "dashboard")
@@ -186,6 +203,20 @@ class MainWindow(Gtk.ApplicationWindow):
         self._running = snapshot.state in {"monitoring", "paused"}
         self.dashboard.update_from_snapshot(snapshot)
         self._refresh_buttons()
+
+    def show_alert_banner(self, messages) -> None:
+        """Show one or more fired-alert messages prominently on every page."""
+        items = [messages] if isinstance(messages, str) else list(messages)
+        if not items:
+            self.clear_alert_banner()
+            return
+        self.alert_banner_label.set_text("\n".join(items))
+        self.alert_banner.set_visible(True)
+
+    def clear_alert_banner(self) -> None:
+        """Hide and empty the fired-alert banner."""
+        self.alert_banner.set_visible(False)
+        self.alert_banner_label.set_text("")
 
     def set_error(self, message: str | None) -> None:
         """Show an actionable shell-level error."""

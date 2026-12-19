@@ -13,7 +13,10 @@ gi.require_version("Gio", "2.0")
 
 from gi.repository import Gio  # noqa: E402
 
-from ..domain.alert_rules import alert_period_phrase, format_alert_gb  # noqa: E402
+from ..domain.alert_rules import (  # noqa: E402
+    alert_period_phrase,
+    format_alert_amount,
+)
 from ..domain.units import format_mbps  # noqa: E402
 
 APP_ID = "io.github.mobiledatamonitor.MobileDataMonitor"
@@ -97,9 +100,14 @@ class NotificationService:
         if rule.id is None:
             return None
         notification_id = f"alert-rule-{rule.id}-{period_key}"
+        metric_suffix = {
+            "total": "",
+            "download": " downloaded",
+            "upload": " uploaded",
+        }[rule.metric]
         body = (
-            f"You reached {format_alert_gb(rule.threshold_bytes)} for "
-            f"{alert_period_phrase(rule.period)}."
+            f"You reached {format_alert_amount(rule.threshold_bytes)}"
+            f"{metric_suffix} for {alert_period_phrase(rule.period)}."
         )
         self.send(
             notification_id,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -28,7 +30,14 @@ def _connection(repository, name: str, uuid: str):
     )
 
 
-def _session(repository, connection_id: int, started: str, ended: str):
+def _session(
+    repository,
+    connection_id: int,
+    started: str,
+    ended: str,
+    rx_bytes: int = 0,
+    tx_bytes: int = 0,
+):
     return repository.insert_session(
         make_session(
             id=None,
@@ -38,6 +47,8 @@ def _session(repository, connection_id: int, started: str, ended: str):
             ended_at_utc=ended,
             created_at_utc=started,
             updated_at_utc=ended,
+            rx_bytes=rx_bytes,
+            tx_bytes=tx_bytes,
         )
     )
 
@@ -66,15 +77,25 @@ def _seed(repository):
         repository, "MERKABAH 1", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     )
     euc = _session(
-        repository, eucalipto.id, "2026-12-14T16:00:00Z", "2026-12-14T16:30:00Z"
+        repository,
+        eucalipto.id,
+        "2026-12-14T16:00:00Z",
+        "2026-12-14T16:30:00Z",
+        rx_bytes=2_000_000_000,
+        tx_bytes=600_000_000,
     )
     _sample(repository, euc.id, "2026-12-14T16:10:00Z", 1_500_000_000, 500_000_000)
     _sample(repository, euc.id, "2026-12-14T16:20:00Z", 500_000_000, 100_000_000)
     merk = _session(
-        repository, merkabah.id, "2026-12-14T18:00:00Z", "2026-12-14T18:30:00Z"
+        repository,
+        merkabah.id,
+        "2026-12-14T18:00:00Z",
+        "2026-12-14T18:30:00Z",
+        rx_bytes=2_000_000_000,
+        tx_bytes=1_000_000_000,
     )
     _sample(repository, merk.id, "2026-12-14T18:10:00Z", 2_000_000_000, 1_000_000_000)
-    return eucalipto, merkabah
+    return eucalipto, merkabah, euc, merk
 
 
 def _view(repository):
@@ -90,7 +111,7 @@ def _view(repository):
 def test_connection_filter_updates_totals_count_and_can_be_cleared(
     repository, gtk
 ) -> None:
-    eucalipto, merkabah = _seed(repository)
+    eucalipto, merkabah, _euc_session, _merk_session = _seed(repository)
     view = _view(repository)
 
     dropdown = view.connection_dropdown
@@ -163,7 +184,7 @@ def test_date_and_time_range_filter_is_local_and_reports_invalid_input(
 def test_connection_and_range_filters_combine_and_period_navigation_resets_range(
     repository, gtk
 ) -> None:
-    eucalipto, merkabah = _seed(repository)
+    eucalipto, merkabah, _euc_session, _merk_session = _seed(repository)
     view = _view(repository)
 
     view.set_connection_filter(merkabah.id)
@@ -202,3 +223,78 @@ def test_volume_unit_applies_to_statistics_cards(repository, gtk) -> None:
 
     view.set_volume_unit("GB")
     assert view.stats_values["downloaded"].get_text() == "4.000 GB"
+
+
+def test_session_details_and_export_follow_the_volume_unit(
+    repository, gtk, tmp_path
+) -> None:
+    _eucalipto, _merkabah, _euc_session, merk_session = _seed(repository)
+    view = _view(repository)
+
+    view.show_session(merk_session.id)
+    assert view.detail_values["downloaded"].get_text() == "2.000 GB"
+    assert view.detail_values["uploaded"].get_text() == "1.000 GB"
+    assert view.detail_values["total"].get_text() == "3.000 GB"
+
+    view.set_volume_unit("MB")
+    # The currently selected details re-render immediately.
+    assert view.detail_values["downloaded"].get_text() == "2000.000 MB"
+    assert view.detail_values["uploaded"].get_text() == "1000.000 MB"
+    assert view.detail_values["total"].get_text() == "3000.000 MB"
+    assert view.export_service.volume_unit == "MB"
+
+    destination = tmp_path / "ui-megabytes.csv"
+    result = view.export_to_path(destination)
+    assert result is not None
+    rows = list(
+        csv.reader(io.StringIO(destination.read_text(encoding="utf-8-sig")))
+    )
+    assert rows[0][7:10] == ["downloaded_mb", "uploaded_mb", "total_mb"]
+
+    view.set_volume_unit("KB")
+    assert view.detail_values["downloaded"].get_text() == "2000000.000 KB"
+    assert view.export_service.volume_unit == "KB"
+
+    view.set_volume_unit("GB")
+    assert view.detail_values["downloaded"].get_text() == "2.000 GB"
+
+
+def test_period_export_follows_active_history_filters(repository, gtk, tmp_path) -> None:
+    _eucalipto, merkabah, _euc_session, _merk_session = _seed(repository)
+    view = _view(repository)
+
+    view.set_connection_filter(merkabah.id)
+    destination = tmp_path / "filtered-period.csv"
+    result = view.export_to_path(destination, period=view.current_period)
+    assert result is not None
+    assert result.row_count == 1
+    rows = list(csv.reader(io.StringIO(destination.read_text(encoding="utf-8-sig"))))
+    assert rows[1][1] == "day:2026-12-14"
+    assert rows[1][10] == "MERKABAH 1"
+
+    view.clear_filters()
+    view.from_entry.set_text("2026-12-14 10:30")
+    view.to_entry.set_text("2026-12-14 12:00")
+    assert view.apply_range() is not None
+    ranged = tmp_path / "ranged-period.csv"
+    result = view.export_to_path(ranged, period=view.current_period)
+    assert result is not None
+    assert result.row_count == 1
+    rows = list(csv.reader(io.StringIO(ranged.read_text(encoding="utf-8-sig"))))
+    assert rows[1][1].startswith("range:")
+    assert rows[1][10] == "eucalipto"
+
+    # Connection and range filters combine.
+    view.set_connection_filter(merkabah.id)
+    combined = tmp_path / "combined.csv"
+    result = view.export_to_path(combined, period=view.current_period)
+    assert result is not None
+    assert result.row_count == 0
+
+    # Full-history export ignores every filter.
+    full = tmp_path / "full.csv"
+    full_result = view.export_to_path(full, period=None)
+    assert full_result is not None
+    assert full_result.row_count == 2
+    full_rows = list(csv.reader(io.StringIO(full.read_text(encoding="utf-8-sig"))))
+    assert {row[10] for row in full_rows[1:]} == {"eucalipto", "MERKABAH 1"}

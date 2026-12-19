@@ -215,6 +215,12 @@ def test_correlation_view_lists_events_and_labels_the_estimate(repository, gtk) 
     assert "median 6.000 GB" in view.estimate_label.get_text()
     assert view.drops_list.get_row_at_index(2) is not None
 
+    view.set_volume_unit("MB")
+    assert "5000.000 MB" in view.estimate_label.get_text()
+    assert "median 6000.000 MB" in view.estimate_label.get_text()
+    view.set_volume_unit("KB")
+    assert "median 6000000.000 KB" in view.estimate_label.get_text()
+
 
 def test_correlation_view_empty_state(repository, gtk) -> None:
     from mobile_data_monitor.ui.correlation_view import CorrelationView

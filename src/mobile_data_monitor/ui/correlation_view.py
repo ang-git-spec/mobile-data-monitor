@@ -12,10 +12,12 @@ from gi.repository import Gtk  # noqa: E402
 
 from ..domain.correlation import correlate_drop_usage  # noqa: E402
 from ..domain.units import (  # noqa: E402
-    format_gb,
+    DEFAULT_VOLUME_UNIT,
     format_local_timestamp,
     format_mbps,
     format_utc,
+    format_volume,
+    normalize_volume_unit,
     resolve_timezone,
 )
 
@@ -23,13 +25,21 @@ from ..domain.units import (  # noqa: E402
 class CorrelationView(Gtk.Box):
     """Observed drop points against cumulative usage; never a confirmed limit."""
 
-    def __init__(self, repository, session_service=None, tz=None, now_provider=None):
+    def __init__(
+        self,
+        repository,
+        session_service=None,
+        tz=None,
+        now_provider=None,
+        volume_unit: str = DEFAULT_VOLUME_UNIT,
+    ):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.add_css_class("correlation-view")
         self.repository = repository
         self.session_service = session_service
         self._tz = resolve_timezone(tz)
         self._now_provider = now_provider or (lambda: datetime.now(timezone.utc))
+        self.volume_unit = normalize_volume_unit(volume_unit)
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         heading = Gtk.Label(label="FUP correlation")
@@ -113,11 +123,13 @@ class CorrelationView(Gtk.Box):
             )
         self.cycle_range_label.set_text(range_text)
         self.cycle_usage_label.set_text(
-            f"Cumulative usage this cycle: {format_gb(usage)}"
+            "Cumulative usage this cycle: "
+            f"{format_volume(usage, self.volume_unit)}"
         )
 
         estimate = correlate_drop_usage(
-            [event.cycle_usage_bytes for event in events]
+            [event.cycle_usage_bytes for event in events],
+            volume_unit=self.volume_unit,
         )
         self.estimate_label.set_text(estimate.label)
         if estimate.has_estimate:
@@ -127,6 +139,11 @@ class CorrelationView(Gtk.Box):
 
         self._render_drops(events)
         return estimate
+
+    def set_volume_unit(self, volume_unit: str) -> None:
+        """Change the displayed volume unit and refresh immediately."""
+        self.volume_unit = normalize_volume_unit(volume_unit)
+        self.refresh()
 
     def _render_drops(self, events) -> None:
         self._clear_list()
@@ -149,7 +166,8 @@ class CorrelationView(Gtk.Box):
                     f"{format_local_timestamp(event.started_at_utc, self._tz)} · "
                     f"{direction} {format_mbps(event.observed_mbps)} observed vs "
                     f"{format_mbps(event.baseline_mbps)} baseline · {signal} · "
-                    f"{format_gb(event.cycle_usage_bytes)} at drop · "
+                    f"{format_volume(event.cycle_usage_bytes, self.volume_unit)} "
+                    "at drop · "
                     f"{event.status} · {ended}"
                 )
             )

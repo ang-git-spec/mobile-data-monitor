@@ -15,13 +15,19 @@ not leave partial files on failure.
 
 | Mode | Rows | Value semantics |
 |------|------|-----------------|
-| Filtered statistics | One row per session with at least one recorded sample inside the selected day/week/month | `downloaded_gb`, `uploaded_gb`, `total_gb`, and duration are **period-attributed** values for that session inside the selected period |
-| Full history | Every saved session, in reverse chronological order | `downloaded_gb`, `uploaded_gb`, `total_gb`, and duration are **whole-session** values |
+| Filtered statistics | One row per session with at least one recorded sample inside the selected day/week/month | `downloaded_<unit>`, `uploaded_<unit>`, `total_<unit>`, and duration are **period-attributed** values for that session inside the selected period |
+| Full history | Every saved session, in reverse chronological order | `downloaded_<unit>`, `uploaded_<unit>`, `total_<unit>`, and duration are **whole-session** values |
 
 Both modes use the same column schema so a user can combine files safely. The `scope` column
 records `period` for filtered rows and `session` for full-history rows. The `period_key` column
 records `day:YYYY-MM-DD`, `week:YYYY-Www`, or `month:YYYY-MM` for filtered rows and is empty for
-full-history rows.
+full-history rows. A custom History date/time range uses `range:<from>_<to>` (local, minute
+precision; `beginning`/`now` for open ends).
+
+Volume columns follow the configured display unit: `GB` (default) uses `_gb`, `MB` uses `_mb`,
+and `KB` uses `_kb`, and the values are expressed in that decimal unit. The default output is
+unchanged for existing consumers. Filtered exports also honor the active History connection
+filter; full-history exports ignore filters.
 
 For filtered exports, each row is derived from the samples attributed to the selected period. A
 session wholly inside the period therefore has period values equal to its whole-session values; a
@@ -65,9 +71,9 @@ through the native GTK file dialog.
 | `ended_at_local` | ISO 8601 with offset or empty | `2026-12-14T18:30:00-04:00` | Session end; empty for `active`/`interrupted` |
 | `duration_hhmmss` | `HH:MM:SS` | `02:30:00` | Duration for the exported scope, excluding recovery gaps |
 | `duration_seconds` | integer | `9000` | Same duration in seconds |
-| `downloaded_gb` | decimal, 3 places | `1.234` | Decimal GB (1 GB = 1,000,000,000 bytes) for the exported scope |
-| `uploaded_gb` | decimal, 3 places | `0.056` | Decimal GB for the exported scope |
-| `total_gb` | decimal, 3 places | `1.290` | Downloaded + uploaded for the exported scope |
+| `downloaded_gb` / `_mb` / `_kb` | decimal, 3 places | `1.234` | Volume in the configured decimal unit (GB = 1,000,000,000; MB = 1,000,000; KB = 1,000 bytes) for the exported scope |
+| `uploaded_gb` / `_mb` / `_kb` | decimal, 3 places | `0.056` | Same unit as `downloaded_*` for the exported scope |
+| `total_gb` / `_mb` / `_kb` | decimal, 3 places | `1.290` | Downloaded + uploaded in the same unit for the exported scope |
 | `connection_name` | text | `Pixel Hotspot` | Saved display name |
 | `connection_type` | text | `wifi` | `wifi`, `ethernet`, or `other` |
 | `status` | text | `completed` | `active`, `interrupted`, `completed`, or `recovered` |
@@ -118,7 +124,8 @@ Automated tests verify:
 
 - exact header order and unit labels,
 - UTF-8 BOM and comma delimiter,
-- correct conversion from bytes to decimal GB and duration formatting,
+- correct conversion from bytes to the configured decimal unit (GB by default) and
+  duration formatting,
 - filtered period-attributed versus full-history whole-session row selection,
 - filtered rows for a session crossing midnight sum to the selected period total,
 - all session states (`active`, `interrupted`, `completed`, `recovered`) are exported with the

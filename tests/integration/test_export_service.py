@@ -482,3 +482,75 @@ def test_progress_reporting_cancellation_and_default_filename(
     with pytest.raises(ExportCancelled):
         service.export(rejected_path, progress=lambda _count: False)
     assert rejected_path.exists() is False
+
+
+def test_volume_unit_applies_to_period_and_full_history_exports(
+    repository, tmp_path
+) -> None:
+    _seed_crossing_and_same_day(repository)
+    period = Period("day", date(2026, 12, 14), TZ)
+    service = ExportService(repository, tz=TZ, volume_unit="MB")
+
+    period_path = tmp_path / "period-mb.csv"
+    service.export(period_path, period=period)
+    rows = _read_csv(period_path)
+    assert rows[0][7:10] == ["downloaded_mb", "uploaded_mb", "total_mb"]
+    by_id = {int(row[2]): dict(zip(rows[0], row)) for row in rows[1:]}
+    crossing = next(
+        row for row in by_id.values() if row["duration_seconds"] == "4800"
+    )
+    assert crossing["downloaded_mb"] == "1734.000"
+    assert crossing["uploaded_mb"] == "100.000"
+    assert crossing["total_mb"] == "1834.000"
+
+    service.set_volume_unit("KB")
+    assert service.volume_unit == "KB"
+    history_path = tmp_path / "history-kb.csv"
+    service.export(history_path)
+    rows = _read_csv(history_path)
+    assert rows[0][7:10] == ["downloaded_kb", "uploaded_kb", "total_kb"]
+    by_id = {int(row[2]): dict(zip(rows[0], row)) for row in rows[1:]}
+    crossing = next(
+        row for row in by_id.values() if row["duration_seconds"] == "7200"
+    )
+    assert crossing["downloaded_kb"] == "10734000.000"
+    assert crossing["uploaded_kb"] == "180000.000"
+    assert crossing["total_kb"] == "10914000.000"
+
+
+def test_export_window_and_connection_filters_select_matching_rows(
+    repository, tmp_path
+) -> None:
+    seeded = _seed_crossing_and_same_day(repository)
+    period = Period("day", date(2026, 12, 14), TZ)
+    service = ExportService(repository, tz=TZ)
+    connection_id = seeded["connection"].id
+
+    destination = tmp_path / "connection.csv"
+    result = service.export(destination, period=period, connection_id=connection_id)
+    assert result.row_count == 2
+    assert result.scope == "period"
+
+    empty = tmp_path / "empty.csv"
+    result = service.export(empty, period=period, connection_id=999)
+    assert result.row_count == 0
+    assert _read_csv(empty) == [list(CSV_HEADERS)]
+
+    windowed = tmp_path / "windowed.csv"
+    result = service.export(
+        windowed,
+        start_at_utc="2026-12-14T15:00:00Z",
+        end_at_utc="2026-12-14T16:00:00Z",
+        period_key="range:test",
+    )
+    rows = _read_csv(windowed)
+    assert result.row_count == 1
+    assert rows[0][1] == "period_key"
+    assert rows[1][1] == "range:test"
+    assert int(rows[1][2]) == seeded["same_day"].id
+
+    # Full-history exports ignore the connection filter entirely.
+    full = tmp_path / "full.csv"
+    result = service.export(full, connection_id=999)
+    assert result.row_count == 2
+    assert result.scope == "session"

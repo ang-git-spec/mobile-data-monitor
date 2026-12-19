@@ -113,3 +113,56 @@ def test_show_all_interfaces_is_off_by_default_and_warns_when_enabled(gtk) -> No
     adapter.set_show_all_interfaces(True)
     assert adapter.show_all_interfaces is True
     assert fiber.is_hotspot_candidate is False
+
+
+def test_designation_warns_that_non_hotspot_traffic_may_be_counted(gtk) -> None:
+    from mobile_data_monitor.services.network_manager import ConnectionInfo
+    from mobile_data_monitor.ui.dashboard_view import DashboardView
+
+    wifi = ConnectionInfo(
+        connection_id=1,
+        display_name="Phone hotspot",
+        device_type="wifi",
+        interface_name="wlan0",
+        state="available",
+        is_hotspot_candidate=True,
+    )
+    fiber = ConnectionInfo(
+        connection_id=2,
+        display_name="Home fiber",
+        device_type="ethernet",
+        interface_name="enp0s31f6",
+        state="available",
+    )
+    view = DashboardView()
+    view.set_connections([wifi, fiber])
+    selector = view.connection_selector
+
+    assert selector.designation_warning_label.get_visible() is False
+
+    selector.dropdown.set_selected(1)
+    assert selector.designation_warning_label.get_visible() is True
+    assert "non-hotspot traffic may be counted" in (
+        selector.designation_warning_label.get_text()
+    )
+
+    # Even an excluded interface may be designated in the advanced mode, but the
+    # warning becomes explicit about it not being a confirmed hotspot.
+    view.set_show_all_interfaces(True)
+    selector.dropdown.set_selected(2)
+    assert "not a confirmed phone hotspot" in (
+        selector.designation_warning_label.get_text()
+    )
+    assert "non-hotspot traffic may be counted" in (
+        selector.designation_warning_label.get_text()
+    )
+
+
+def test_host_scope_copy_names_other_hotspot_devices_as_out_of_scope(gtk) -> None:
+    from mobile_data_monitor.ui.dashboard_view import DashboardView
+
+    view = DashboardView()
+    copy = view.connection_selector.host_scope_label.get_text()
+    assert "this computer" in copy
+    assert "other phones, tablets, or computers" in copy
+    assert "out of scope" in copy

@@ -557,3 +557,12 @@ This table is the authoritative requirement-to-task map for the tasks in this fi
 - `/speckit.implement` reads `checklists/reliability.md` state as a gate but must not modify reviewer-owned markers.
 - Phase 13 tasks carry explicit `FR-`/`SC-` references; `docs/traceability.md` (T154) is the authoritative requirement-to-task map for re-analysis.
 - The CSV contract is authoritative for filtered-export semantics: `scope=period` rows are period-attributed and sum to the period totals; `scope=session` rows use whole-session values.
+
+## Phase 14: Convergence
+
+- [X] T165 Warn explicitly that non-hotspot traffic may be counted when the user designates a connection that is not a confirmed hotspot, per FR-012 (partial)
+- [X] T166 Describe the measured host scope in the interface, stating that other devices sharing the hotspot are out of scope, per FR-017 (partial)
+- [X] T167 Persist and restore the main window width/height preferences (validated at the 1024×600 minimum) per spec Key Entities Application Settings (missing)
+- [X] T168 Validate an exported CSV in at least two common spreadsheet applications and record the result, per SC-007 (partial)
+- [X] T169 Reconcile `contracts/csv-export.md` with the approved unit-configurable volume columns (`downloaded_gb`/`_mb`/`_kb`), per FR-033 (contradicts)
+- [X] T170 Show link-quality context and cumulative cycle usage for each suspected drop in the History session details, matching the correlation view, per US8/AC6, FR-048 (partial)

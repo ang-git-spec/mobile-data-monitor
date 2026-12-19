@@ -1524,14 +1524,15 @@ class Repository:
             """
             INSERT INTO alert_rules (
                 threshold_bytes, period, enabled, last_notified_period_key,
-                created_at_utc, updated_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                metric, created_at_utc, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 item.threshold_bytes,
                 item.period,
                 item.enabled,
                 item.last_notified_period_key,
+                item.metric,
                 item.created_at_utc,
                 item.updated_at_utc,
             ),
@@ -1562,7 +1563,8 @@ class Repository:
             """
             UPDATE alert_rules SET
                 threshold_bytes = ?, period = ?, enabled = ?,
-                last_notified_period_key = ?, created_at_utc = ?, updated_at_utc = ?
+                last_notified_period_key = ?, metric = ?,
+                created_at_utc = ?, updated_at_utc = ?
             WHERE id = ?
             """,
             (
@@ -1570,6 +1572,7 @@ class Repository:
                 item.period,
                 item.enabled,
                 item.last_notified_period_key,
+                item.metric,
                 item.created_at_utc,
                 item.updated_at_utc,
                 item.id,
@@ -1985,6 +1988,7 @@ def _alert_rule_from_row(row: sqlite3.Row) -> AlertRule:
         last_notified_period_key=row["last_notified_period_key"],
         created_at_utc=row["created_at_utc"],
         updated_at_utc=row["updated_at_utc"],
+        metric=row["metric"],
     )
 
 

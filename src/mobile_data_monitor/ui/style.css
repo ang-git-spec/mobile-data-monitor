@@ -145,3 +145,15 @@ button.destructive-action {
 button.destructive-action:hover {
   background-color: #a33a3a;
 }
+
+.alert-banner {
+  background-color: #2b2518;
+  border: 1px solid #5a4a24;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.alert-banner label {
+  color: #f0c674;
+  font-size: 13px;
+}

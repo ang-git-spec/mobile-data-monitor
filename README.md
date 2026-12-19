@@ -8,6 +8,20 @@ The application is built with Python 3, GTK 4 through PyGObject, the NetworkMana
 Linux sysfs traffic counters, and the standard-library `sqlite3` module. There is no browser,
 web server, daemon, container, root requirement, telemetry, or third-party runtime package.
 
+## Screenshots / Tab Preview
+
+| Dashboard | History |
+|-----------|---------|
+| ![Dashboard tab](docs/screenshots/dashboard.png) | ![History tab](docs/screenshots/history.png) |
+
+| Alerts | Correlation |
+|--------|-------------|
+| ![Alerts tab](docs/screenshots/alerts.png) | ![Correlation tab](docs/screenshots/correlation.png) |
+
+The images are rendered from the real GTK widgets with the application stylesheet by
+`scripts/capture_screenshots.py` (run it with
+`PYTHONPATH=src .venv/bin/python scripts/capture_screenshots.py` after changing the UI).
+
 ## Features
 
 - **Live measurement**: downloaded GB, uploaded GB, total GB, download/upload Mbps, and session
@@ -61,30 +75,66 @@ sudo apt install python3 python3-gi gir1.2-gtk-4.0 libglib2.0-0 \
 
 The application runs as the normal desktop user. Do not run it with `sudo`.
 
-## Install and run
+## Install and run on Ubuntu
 
-From source:
+### 1. System packages
+
+Ubuntu 22.04 or 24.04 LTS:
 
 ```bash
+sudo apt update
+sudo apt install python3 python3-gi gir1.2-gtk-4.0 libglib2.0-0 \
+  network-manager libsqlite3-0
+```
+
+Run as your normal desktop user. Never use `sudo` for the app itself.
+
+### 2. Virtual environment
+
+```bash
+cd /path/to/project-mobile-data-monitor
+python3 -m venv --system-site-packages .venv
+. .venv/bin/activate
+```
+
+`--system-site-packages` lets the environment use the system GTK 4 and PyGObject
+bindings; no runtime package is downloaded into the environment.
+
+### 3. Run with persistent data
+
+```bash
+export XDG_DATA_HOME="$HOME/.local/share"   # persistent; do NOT point this at /tmp
 PYTHONPATH=src python3 -m mobile_data_monitor
 ```
 
-A Debian package can be built from `packaging/debian/` (see [docs/package.md](docs/package.md)):
+The database is stored in `$XDG_DATA_HOME/mobile-data-monitor/`. Directories under `/tmp`
+are cleared on reboot or logout, so a `/tmp` data home would silently lose history; use a
+persistent location.
 
-```bash
-dpkg-buildpackage -us -uc -b
-sudo apt install ../mobile-data-monitor_0.1.0-1_all.deb
-mobile-data-monitor
-```
+### Packaging
 
-If `dpkg-buildpackage` tooling is unavailable, use the run-from-source command above; that is
-the supported fallback.
+A `.deb` package is planned for a future release. Developer scaffolding already exists in
+`packaging/debian/` (see [docs/package.md](docs/package.md)) and can be built with
+`dpkg-buildpackage -us -uc -b` once `debhelper` is installed; until then use the
+run-from-source command above.
 
 **Packaging blocker in this environment**: `dpkg-buildpackage` and `dpkg-deb` are present, but
 the `debhelper` package (`dh`) is not installed, so `dpkg-buildpackage` cannot run the
-`packaging/debian/rules` build. Install `debhelper` (and `devscripts` for convenience) to build
-the `.deb`; until then use the run-from-source path. The packaging scaffolding itself lives in
-`packaging/debian/` and is inspected by `tests/integration/test_packaging_uninstall.py`.
+`packaging/debian/rules` build. The packaging scaffolding is inspected by
+`tests/integration/test_packaging_uninstall.py`.
+
+## Using the application
+
+1. Connect the phone hotspot and open the Dashboard.
+2. Pick the hotspot in the connection selector and click **Designate as hotspot**. Only that
+   interface is counted; suggestions are never selected automatically.
+3. Press **Start** to begin a session and **Stop** when finished. Totals, speeds, duration,
+   baseline, and suspected-drop state update live.
+4. Open **History** to filter by Day/Week/Month, connection, or a From/To date-time range, view
+   a session's details, or export CSV.
+5. Use **Alerts** to configure thresholds (period, metric, unit), **Detection settings** to
+   recalibrate the baseline or configure the usage cycle, and **Correlation** to review
+   suspected drops against cumulative cycle usage.
 
 ## Development environment and offline tests
 
@@ -119,8 +169,9 @@ connection_name, connection_type, status, recovery_gap_seconds, suspected_drop_c
 ```
 
 `scope` is `period` for filtered rows (with a `day:/week:/month:` `period_key`) and `session`
-for full-history rows. Units are decimal GB and `HH:MM:SS`; timestamps are local ISO 8601 with
-an offset. Filtered rows use period-attributed values that sum to the displayed period totals;
+for full-history rows. Volume columns use the configured display unit (`GB` by default,
+or `MB`/`KB`; the header suffix follows) and durations use `HH:MM:SS`; timestamps are local
+ISO 8601 with an offset. Filtered rows use period-attributed values that sum to the displayed period totals;
 full-history rows use whole-session values. The full schema, semantics, and failure handling
 are in [docs/csv-export.md](docs/csv-export.md).
 
@@ -153,3 +204,9 @@ See [docs/package.md](docs/package.md).
 - **GTK tests skipped**: set a display or use `xvfb-run -a pytest -q tests/ui`.
 - **Noisy PyGObject deprecation warning**: the GLib override warning comes from the system
   PyGObject package, not this application.
+
+## License
+
+Copyright (c) 2026 MikeDev
+MIT. See `packaging/debian/copyright` for the full license text. The application is
+provided as-is, without warranty.

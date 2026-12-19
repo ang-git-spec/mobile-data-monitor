@@ -1,9 +1,10 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: mobile-data-monitor
-Source: local project
+Upstream-Contact: MikeDev
+Source: https://github.com/ang-git-spec/mobile-data-monitor
 
 Files: *
-Copyright: 2026 Mobile Data Monitor contributors
+Copyright (c) 2026 MikeDev
 License: MIT
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
