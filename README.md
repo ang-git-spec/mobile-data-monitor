@@ -150,6 +150,19 @@ xvfb-run -a pytest -q tests/ui
 bindings. Tests are offline and deterministic; they use fake NetworkManager, sysfs, clock, and
 notification adapters. See [docs/testing.md](docs/testing.md).
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs the offline suite on `ubuntu-latest` for pushes to `main`
+and for pull requests. It installs GTK 4/PyGObject, Xvfb, and D-Bus, creates a
+`--system-site-packages` virtual environment, installs `pytest`, and runs:
+
+```bash
+xvfb-run -a dbus-run-session -- .venv/bin/python -m pytest -q
+```
+
+Hardware-dependent checks (real NetworkManager, a phone hotspot, quickstart scenarios A–J)
+are deliberately not part of CI.
+
 ## Resource budgets
 
 The release budget is at most 200 MB resident memory and 2% average CPU while monitoring, and
